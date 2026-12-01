@@ -14,7 +14,7 @@ import type { BrowserCookieConsent } from "./gemini-web-config.ts";
 import { extractWithParallel, isParallelAvailable } from "./parallel.ts";
 import { extractWithParallelMcp } from "./parallel-mcp.ts";
 import { extractWithTinyFish, isTinyFishAvailable } from "./tinyfish.ts";
-import { extractWithDeepSeek, isDeepSeekAvailable } from "./deepseek.ts";
+import { extractWithDeepSeek, isDeepSeekAvailable, type PiProviderRegistry } from "./deepseek.ts";
 import { extractWithExa, hasExaApiKey } from "./exa.ts";
 import { extractWithQuerit, isQueritAvailable } from "./querit.ts";
 import { extractWithTabstack, isTabstackAvailable } from "./tabstack.ts";
@@ -391,6 +391,8 @@ export interface ExtractOptions {
 	rejectDirectImages?: string;
 	/** Custom DNS resolver used for SSRF validation. Primarily a test seam. */
 	lookup?: Lookup;
+	/** pi's model registry, so a provider signed in to pi supplies its own credential. */
+	modelRegistry?: PiProviderRegistry;
 	/** "same-origin" refuses cross-origin redirects and extraction paths whose redirect
 	 * chain cannot be observed. fetchContent.redirects in config is a floor. */
 	redirects?: RedirectPolicy;
@@ -1091,10 +1093,11 @@ export async function extractContent(
 
 		if (provider === "deepseek") {
 			try {
-				if (isDeepSeekAvailable()) {
+				if (await isDeepSeekAvailable(options?.modelRegistry)) {
 					const deepseekResult = await extractWithDeepSeek(url, signal, {
 						timeoutMs: options?.timeoutMs,
 						...(options?.lookup ? { lookup: options.lookup } : {}),
+						...(options?.modelRegistry ? { modelRegistry: options.modelRegistry } : {}),
 					});
 					if (deepseekResult) return withDeclaredLinks(deepseekResult);
 				}

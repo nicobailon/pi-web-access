@@ -1,7 +1,7 @@
 import type { AgentToolResult, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Box, Text, truncateToWidth, type KeyId } from "@earendil-works/pi-tui";
 import { Type, type TOptional, type TString, type TUnsafe } from "typebox";
-import type { ExtractedContent } from "./extract.ts";
+import type { ExtractedContent, ExtractOptions } from "./extract.ts";
 import { normalizeFetchContentParams } from "./fetch-params.ts";
 import { answerFromPage } from "./page-query.ts";
 import { rewriteSearchQuery } from "./query-rewrite.ts";
@@ -363,7 +363,7 @@ async function getProviderAvailability(ctx: ExtensionContext): Promise<ProviderA
 		linkup: allowedProviders.has("linkup") && isLinkupAvailable(),
 		ninerouter: allowedProviders.has("ninerouter") && isNineRouterAvailable(),
 		cloudflare: allowedProviders.has("cloudflare") && isCloudflareSearchAvailable(),
-		deepseek: allowedProviders.has("deepseek") && isDeepSeekAvailable(),
+		deepseek: allowedProviders.has("deepseek") && await isDeepSeekAvailable(ctx.modelRegistry),
 	};
 	return {
 		all: ALL_SEARCH_PROVIDERS.some(provider => provider === "gemini" ? geminiApiAvail : providers[provider]),
@@ -846,13 +846,16 @@ export default function (pi: ExtensionAPI) {
 		refreshUi(ctx);
 	}
 
-	function startBackgroundFetch(urls: string[], proxy?: string, provided?: ExtractedContent[]): string | null {
+	function startBackgroundFetch(urls: string[], proxy?: string, provided?: ExtractedContent[], modelRegistry?: ExtractOptions["modelRegistry"]): string | null {
 		if (urls.length === 0) return null;
 		const fetchId = generateId();
 		const controller = new AbortController();
 		pendingFetches.set(fetchId, controller);
 		Promise.resolve()
-			.then(() => fetchUncoveredContent(urls, provided, missing => runWithProxy(proxy, () => fetchAllContent(missing, controller.signal, withRegisteredFetchOptions(undefined, registeredToolNames, proxy)))))
+			.then(() => fetchUncoveredContent(urls, provided, missing => runWithProxy(proxy, () => {
+				const options = withRegisteredFetchOptions(undefined, registeredToolNames, proxy);
+				return fetchAllContent(missing, controller.signal, modelRegistry ? { ...options, modelRegistry } : options);
+			})))
 			.then((fetched) => {
 				if (!sessionActive || !pendingFetches.has(fetchId)) return;
 				const data = {

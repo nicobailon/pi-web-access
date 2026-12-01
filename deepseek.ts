@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
+import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { activityMonitor } from "./activity.ts";
 import { normalizeDomain } from "./domain-filter-normalization.ts";
 import type { ExtractedContent, ExtractOptions } from "./extract.ts";
@@ -29,6 +30,9 @@ interface WebSearchConfig {
 	deepseekBaseUrl?: unknown;
 	deepseekApiKey?: unknown;
 }
+
+/** The slice of pi's model registry this provider needs. */
+export type PiProviderRegistry = Pick<ModelRegistry, "getProviderAuth">;
 
 interface DeepSeekResult {
 	title?: unknown;
@@ -65,8 +69,24 @@ function loadConfig(): WebSearchConfig {
 	return cachedConfig;
 }
 
-async function requireApiKey(signal?: AbortSignal): Promise<string> {
-	const apiKey = await resolveCredential({
+/**
+ * Resolve auth from pi's model registry first, so a DeepSeek sign-in pays for
+ * its own searches and no api key has to be configured at all. Mirrors how the
+ * xAI and Kimi backends pick up a pi sign-in.
+ */
+async function resolvePiApiKey(registry: PiProviderRegistry | undefined): Promise<string | undefined> {
+	if (!registry || typeof registry.getProviderAuth !== "function") return undefined;
+	try {
+		const resolved = await registry.getProviderAuth("deepseek");
+		const apiKey = resolved?.auth?.apiKey;
+		return typeof apiKey === "string" && apiKey.length > 0 ? apiKey : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+async function requireApiKey(registry: PiProviderRegistry | undefined, signal?: AbortSignal): Promise<string> {
+	const apiKey = (await resolvePiApiKey(registry)) ?? await resolveCredential({
 		provider: "DeepSeek",
 		configuredValue: loadConfig().deepseekApiKey,
 		environmentValue: process.env.DEEPSEEK_API_KEY,
@@ -75,8 +95,9 @@ async function requireApiKey(signal?: AbortSignal): Promise<string> {
 	if (!apiKey) {
 		throw new Error(
 			"DeepSeek API key not found. Either:\n" +
-			`  1. Create ${CONFIG_PATH} with { "deepseekApiKey": "your-key" }\n` +
-			"  2. Set DEEPSEEK_API_KEY environment variable\n" +
+			"  1. Sign in with /login deepseek, or select a DeepSeek model from pi's deepseek provider\n" +
+			`  2. Create ${CONFIG_PATH} with { "deepseekApiKey": "your-key" }\n` +
+			"  3. Set DEEPSEEK_API_KEY environment variable\n" +
 			"Get a key at https://platform.deepseek.com/api_keys",
 		);
 	}
@@ -209,13 +230,18 @@ function describeError(body: string): string {
 	return body;
 }
 
-export function isDeepSeekAvailable(): boolean {
+export async function isDeepSeekAvailable(registry?: PiProviderRegistry): Promise<boolean> {
+	if (await resolvePiApiKey(registry)) return true;
 	return hasCredentialSource({ provider: "DeepSeek", configuredValue: loadConfig().deepseekApiKey, environmentValue: process.env.DEEPSEEK_API_KEY });
 }
 
-export async function searchWithDeepSeek(query: string, options: DeepSeekSearchOptions = {}): Promise<SearchResponse> {
+export async function searchWithDeepSeek(
+	query: string,
+	options: DeepSeekSearchOptions = {},
+	registry?: PiProviderRegistry,
+): Promise<SearchResponse> {
 	const builtQuery = buildQuery(query, options);
-	const apiKey = await requireApiKey(options.signal);
+	const apiKey = await requireApiKey(registry, options.signal);
 	const numResults = normalizeSearchResultCount(options.numResults);
 	const activityId = activityMonitor.logStart({ type: "api", query });
 	const timeoutSignal = AbortSignal.timeout(SEARCH_TIMEOUT_MS);
@@ -308,7 +334,7 @@ export async function extractWithDeepSeek(
 	signal?: AbortSignal,
 	options: ExtractOptions = {},
 ): Promise<ExtractedContent | null> {
-	const apiKey = await requireApiKey(signal);
+	const apiKey = await requireApiKey(options.modelRegistry, signal);
 	const activityId = activityMonitor.logStart({ type: "fetch", url });
 	const timeoutMs = options.timeoutMs ?? FETCH_TIMEOUT_MS;
 	const timeoutSignal = AbortSignal.timeout(timeoutMs);
