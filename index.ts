@@ -5,7 +5,7 @@ import type { ExtractedContent } from "./extract.ts";
 import { normalizeFetchContentParams } from "./fetch-params.ts";
 import { answerFromPage } from "./page-query.ts";
 import { rewriteSearchQuery } from "./query-rewrite.ts";
-import { clearCloneCache, releaseClonesUnusedSince, touchClones } from "./github-extract.ts";
+import { createPiSessionResults } from "./pi-session-results.ts";
 import { ALL_SEARCH_PROVIDERS, getAllowedSearchProviders, getAvailableCustomSearchProviders, getConfiguredSearchRouting, parseProviderArgument, RESOLVED_SEARCH_PROVIDERS, search, type AttributedSearchResponse, type BuiltinSearchProvider, type ProviderAvailability, type SearchProvider, type SearchProviderSelection, type ResolvedSearchProvider } from "./gemini-search.ts";
 export type { ProviderAvailability } from "./gemini-search.ts";
 import { formatSeconds, getWebSearchConfigDir, resolveCuratorNetworkConfig, runWithProxy } from "./utils.ts";
@@ -14,9 +14,6 @@ import {
 	deleteHeldResult,
 	generateId,
 	getAllResults,
-	holdResults,
-	loadSessionResults,
-	releaseResults,
 	storeFetchedContentResult,
 	type QueryResultData,
 	type StoredSearchData,
@@ -723,11 +720,6 @@ function formatEntryLine(
 	return `${typeStr.padEnd(4)} ${target.padEnd(32)} ${statusStr.padStart(5)} ${duration.padStart(5)} ${indicator}`;
 }
 
-/** Extension instances with a live session, and when that session started. A host may run
- * several at once (one instance per session); clones are removed outright only when none
- * remains, and otherwise once no live session can have been given their paths. */
-const liveInstances = new Map<object, number>();
-
 function refreshUi(ctx: ExtensionContext): void {
 	closeCurator();
 	// Unsubscribe before clear() to avoid callback with stale ctx
@@ -801,11 +793,10 @@ export default function (pi: ExtensionAPI) {
 	// Session state is this instance's. Pi runs one instance and switches its session; a host
 	// that serves several sessions at once runs one instance per session, and one session
 	// starting or ending must not clear another's results or abort its fetches.
-	const instance = {};
+	const sessionResults = createPiSessionResults(pi);
+	const { ownedResults } = sessionResults;
 	const pendingFetches = new Map<string, AbortController>();
 	let sessionActive = false;
-	/** Ids of the results this instance's session holds in memory. */
-	const ownedResults = new Set<string>();
 
 	function abortPendingFetches(): void {
 		for (const controller of pendingFetches.values()) {
@@ -814,35 +805,21 @@ export default function (pi: ExtensionAPI) {
 		pendingFetches.clear();
 	}
 
-	function own(id: string): void {
-		if (ownedResults.has(id)) return;
-		ownedResults.add(id);
-		holdResults([id]);
-	}
-
 	function publish(data: StoredSearchData): void {
-		own(data.id);
-		pi.appendEntry("web-search-results", data);
+		sessionResults.publish(data);
 	}
 
 	function endSession(): void {
 		sessionActive = false;
 		abortPendingFetches();
-		releaseResults(ownedResults);
-		ownedResults.clear();
-		liveInstances.delete(instance);
-		if (liveInstances.size === 0) clearCloneCache();
-		else releaseClonesUnusedSince(Math.min(...liveInstances.values()));
+		sessionResults.close();
 	}
 
 	function startSession(ctx: ExtensionContext): void {
-		endSession();
-		liveInstances.set(instance, Date.now());
+		sessionActive = false;
+		abortPendingFetches();
+		sessionResults.start(ctx);
 		sessionActive = true;
-		const restored = loadSessionResults(ctx);
-		for (const data of restored) own(data.id);
-		// Restored results may point at clone paths; they are in use for as long as this session is.
-		touchClones(restored.flatMap((data) => (data.type === "fetch" ? (data.urls ?? data.urlMetadata ?? []).map((u) => u.url) : [])));
 		refreshUi(ctx);
 	}
 

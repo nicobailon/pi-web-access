@@ -20,6 +20,6 @@ const externals = [
 ];
 
 const options = { bundle: true, format: "esm", platform: "node", target: "node20", outdir: "dist", outbase: ".", logLevel: "info" };
-buildSync({ ...options, entryPoints: ["index.ts"], external: externals });
+buildSync({ ...options, entryPoints: ["index.ts", "pi-mcp.ts"], external: externals });
 buildSync({ ...options, entryPoints: ["mcp-cli.ts"], external: externals.filter((name) => name !== "typebox") });
 chmodSync("dist/mcp-cli.js", 0o755);
