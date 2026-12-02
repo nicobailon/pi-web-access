@@ -47,8 +47,8 @@ function toCallToolResult(result: WebToolResult): CallToolResult {
 	return { content: result.content, ...(result.isError && { isError: true }) };
 }
 
-/** Serves the tools named in enabledTools (default: all four MCP tools). */
-export function createMcpServer(core: WebToolCore, info: McpServerInfo, enabledTools?: readonly string[]): Server {
+/** Serves enabledTools (default: all four). Only a host with a live Pi context may enable piContext. */
+export function createMcpServer(core: WebToolCore, info: McpServerInfo, enabledTools?: readonly string[], options: { piContext?: boolean } = {}): Server {
 	const server = new Server(info, { capabilities: { tools: {} } });
 	const tools = enabledTools ? MCP_TOOL_DEFINITIONS.filter((tool) => enabledTools.includes(tool.name)) : MCP_TOOL_DEFINITIONS;
 
@@ -70,7 +70,7 @@ export function createMcpServer(core: WebToolCore, info: McpServerInfo, enabledT
 		if (!tool || !run) throw new McpError(ErrorCode.InvalidParams, `Unknown tool: ${name}`);
 
 		const args = request.params.arguments ?? {};
-		const problems = validateMcpToolArguments(tool, args);
+		const problems = validateMcpToolArguments(tool, args, options);
 		if (problems.length > 0) return errorResult(`Invalid arguments for ${name}:\n- ${problems.join("\n- ")}`);
 
 		try {

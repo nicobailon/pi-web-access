@@ -1,6 +1,6 @@
 # Embedded MCP with a live Pi session
 
-`pi-web-access/pi-mcp` is an opt-in compiled library entry for an application that already owns a Pi session in the same process. It exports `createPiWebToolCore` and the existing transport-neutral `createMcpServer`. The ordinary `pi-web-access-mcp` command stays standalone: it has no Pi context and still rejects Pi-only authentication and page-answer mode.
+`pi-web-access/pi-mcp` is an opt-in compiled library entry for an application that already owns a Pi session in the same process. It exports `createPiWebToolCore` and a Pi-aware wrapper of the transport-neutral `createMcpServer`. The ordinary `pi-web-access-mcp` command stays standalone: it has no Pi context and still rejects Pi-only authentication and page-answer mode.
 
 Bind the core from the real session's `session_start` callback. Do not manufacture an ExtensionContext, spread it into a snapshot, or open another model/auth runtime for web tools. Pi contexts have live getters and become invalid when their runtime is disposed. New/resumed/forked runtimes need a new core.
 
@@ -36,6 +36,6 @@ This is not a new server command or a remote-auth delegation protocol. A stdio c
 - Curator, summary workflows, UI commands, background agent turns and page-answer calls are not installed. `includeContent` waits for content. Existing browser-cookie consent and retrieval-only policy remain in force.
 - Results use the same Pi journal/restore/release code as the native extension. Retrieval requires ownership on the active branch, not possession of a response ID. Tree changes cancel outstanding calls and restore that branch. Closing one core does not clear other live cores' results.
 - Request, current Pi-turn and lifetime cancellation are combined. `close()` is idempotent, aborts and settles outstanding calls, and releases results. Await it before disposing the context and settling the owning ModelRuntime's native credential writes.
-- Tool arguments still cross the existing MCP schema boundary. The application owns any additional tenant policy, endpoint authentication, provider-override restrictions, per-call accounting and session lifecycle. A live context does not authorize hosted resale, cross-tenant use or unrestricted file access.
+- Tool arguments still cross the existing MCP schema boundary. The `createMcpServer` exported by this entry admits explicit `provider: "kimi"` (including provider lists) for `web_search` and `source_check`, using the bound Pi registry for authentication. The standalone server still rejects explicit Kimi; neither entry accepts model/auth overrides or page-answer mode. The application owns any additional tenant policy, endpoint authentication, provider-override restrictions, per-call accounting and session lifecycle. A live context does not authorize hosted resale, cross-tenant use or unrestricted file access.
 
 The compiled entry and declarations are included by `npm run build`. Pi packages remain host-provided optional peers; the standalone CLI does not import this entry or acquire Pi authentication.

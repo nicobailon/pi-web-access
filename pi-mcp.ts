@@ -9,7 +9,7 @@ import {
 	type ToolNames, type WebToolCoreSettings, type WebToolCoreInstance,
 } from "./web-tool-core.ts";
 import type { WebToolCore, WebToolResult } from "./web-tool-contract.ts";
-export { createMcpServer } from "./mcp-server.ts";
+import { createMcpServer as createServer, type McpServerInfo } from "./mcp-server.ts";
 export type { McpServerInfo } from "./mcp-server.ts";
 export type { WebToolCore, WebToolResult } from "./web-tool-contract.ts";
 
@@ -17,6 +17,11 @@ export interface PiWebToolCore extends WebToolCore {
 	readonly enabledToolNames: readonly string[];
 	/** Abort and settle pending calls, unsubscribe, then release this session's results. */
 	close(): Promise<void>;
+}
+
+/** The embedded entry admits Pi-authenticated search providers, but keeps all MCP input checks. */
+export function createMcpServer(core: PiWebToolCore, info: McpServerInfo, enabledTools?: readonly string[]) {
+	return createServer(core, info, enabledTools, { piContext: true });
 }
 
 /**
