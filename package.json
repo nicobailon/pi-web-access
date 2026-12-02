@@ -3,6 +3,13 @@
   "version": "0.48.0",
   "description": "Web search, URL fetching, GitHub repo cloning, PDF extraction, YouTube video understanding, and local video analysis for Pi coding agent. Supports OpenAI, Brave, Parallel, TinyFish, Searchinfinity, Querit, Tavily, Firecrawl, Crawl4AI, Jina, Kagi, Ollama, AnySearch, You.com, SearXNG, degoog, Exa, Perplexity, Gemini, Kimi, Mistral, Tabstack, and custom search providers set in config.",
   "type": "module",
+  "exports": {
+    "./pi-mcp": {
+      "types": "./dist/types/pi-mcp.d.ts",
+      "import": "./dist/pi-mcp.js"
+    },
+    "./*": "./*"
+  },
   "bin": {
     "pi-web-access-mcp": "dist/mcp-cli.js"
   },
@@ -13,7 +20,7 @@
     "test": "node --import ./test/isolate-env.mjs --test",
     "typecheck": "tsc",
     "audit:runtime": "npm audit --omit=dev --omit=peer",
-    "build": "node scripts/build.js",
+    "build": "node scripts/build.js && tsc --noEmit false --declaration --emitDeclarationOnly --outDir dist/types",
     "prepublishOnly": "npm run build && node scripts/pi-extensions-dist.js dist",
     "postpublish": "node scripts/pi-extensions-dist.js index.ts",
     "release": "node scripts/publish.js"
@@ -48,6 +55,7 @@
     "*.ts",
     "CHANGELOG.md",
     "SECURITY.md",
+    "docs/pi-mcp.md",
     "banner.png",
     "pi-web-fetch-demo.mp4"
   ],

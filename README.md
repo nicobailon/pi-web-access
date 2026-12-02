@@ -366,6 +366,8 @@ Add it to an `mcpServers` config (Claude Code, Cursor, and similar clients; Code
 - The server keeps the 50 most recent results in memory for `get_search_content`; they are gone when it exits. Restart the server to pick up config changes.
 - Install with npm's default settings or `--legacy-peer-deps`. `--omit=peer` leaves out `zod`, which the MCP SDK needs.
 
+SDK applications that already own a live Pi session in the same process can opt into the compiled `pi-web-access/pi-mcp` library entry. It binds the existing core and MCP server to the real session context without another auth store or refresh owner; it does not change the standalone CLI or send the conversation transcript. See [Embedded MCP with a live Pi session](docs/pi-mcp.md) for lifecycle, cancellation and active-branch ownership requirements.
+
 ## Capabilities
 
 ### GitHub repos

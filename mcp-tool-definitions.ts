@@ -1,5 +1,5 @@
 // MCP-only tool definitions: names, descriptions, and input schemas for the
-// standalone MCP server. Deliberately independent of the Pi tool schemas in
+// MCP server. Deliberately independent of the Pi tool schemas in
 // index.ts so MCP changes never touch Pi's provider-facing definitions.
 // Pi-only parameters (workflow/curator, prompt, answerModel, timestamp, frames,
 // model, auth) are not exposed; unknown properties are rejected.
@@ -12,7 +12,7 @@ function stringEnum(values: readonly string[], description?: string) {
 	return Type.Unsafe<string>({ type: "string", enum: [...values], ...(description && { description }) });
 }
 
-// Kimi authenticates only through Pi's login, so it is never offered here.
+// Standalone MCP has no Pi login. Only the embedded host opts into Pi providers.
 const MCP_SEARCH_PROVIDERS = RESOLVED_SEARCH_PROVIDERS.filter((provider) => provider !== "kimi");
 
 // Names are checked in validateMcpToolArguments instead of listed in the schema: the
@@ -21,12 +21,11 @@ const providerSchema = Type.Union([
 	Type.String(),
 	Type.Array(Type.String(), { minItems: 1 }),
 ], { description: "auto, all, a name, or a list of names searched together; omit for the configured default." });
-const PROVIDER_CHOICES = `Use auto, all, or one or more of: ${MCP_SEARCH_PROVIDERS.join(", ")}.`;
-
-function providerProblem(value: unknown): string | undefined {
+function providerProblem(value: unknown, piContext: boolean): string | undefined {
+	const providers = piContext ? RESOLVED_SEARCH_PROVIDERS : MCP_SEARCH_PROVIDERS;
 	const unlisted = typeof value === "string"
-		? (value === "auto" || value === "all" || MCP_SEARCH_PROVIDERS.includes(value as never) ? [] : [value])
-		: Array.isArray(value) ? value.filter((name) => !MCP_SEARCH_PROVIDERS.includes(name)) : [];
+		? (value === "auto" || value === "all" || providers.includes(value as never) ? [] : [value])
+		: Array.isArray(value) ? value.filter((name) => !providers.includes(name)) : [];
 	if (unlisted.length === 0) return undefined;
 	let custom: readonly string[];
 	try {
@@ -38,7 +37,7 @@ function providerProblem(value: unknown): string | undefined {
 	if (invalid.length === 0) return undefined;
 	const removed = invalid.map((name) => removedSearchProviderMessage(name)).find(Boolean);
 	if (removed) return `/provider: ${removed}`;
-	return `/provider: unknown provider ${invalid.map((name) => JSON.stringify(name)).join(", ")}. ${PROVIDER_CHOICES}${custom.length > 0 ? ` Custom: ${custom.join(", ")}.` : ""}`;
+	return `/provider: unknown provider ${invalid.map((name) => JSON.stringify(name)).join(", ")}. Use auto, all, or one or more of: ${providers.join(", ")}.${custom.length > 0 ? ` Custom: ${custom.join(", ")}.` : ""}`;
 }
 
 const recencySchema = stringEnum(["day", "week", "month", "year"]);
@@ -123,10 +122,10 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
 ];
 
 /** Returns human-readable validation problems; an empty array means the arguments are valid. */
-export function validateMcpToolArguments(tool: McpToolDefinition, args: unknown): string[] {
+export function validateMcpToolArguments(tool: McpToolDefinition, args: unknown, { piContext = false }: { piContext?: boolean } = {}): string[] {
 	const checksProvider = (tool.inputSchema as { properties?: Record<string, unknown> }).properties?.provider !== undefined;
 	const provider = checksProvider && typeof args === "object" && args !== null
-		? providerProblem((args as { provider?: unknown }).provider)
+		? providerProblem((args as { provider?: unknown }).provider, piContext)
 		: undefined;
 	if (Value.Check(tool.inputSchema, args)) return provider ? [provider] : [];
 	const problems = new Set<string>();
