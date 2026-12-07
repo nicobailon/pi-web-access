@@ -518,3 +518,24 @@ test("get_search_content represents every matching maximum-length query under ov
 	}
 	assert.ok(excerpts.length <= 20_000);
 });
+
+test("get_search_content explains how to retry a JSON-encoded findText array", async () => {
+	const tool = getContentTool();
+	const terms = ["example.com", "reserved"];
+	const encoded = JSON.stringify(terms);
+	storeFetchedContent("The reserved domain is example.com.");
+	const args = { responseId: "large-fetch", urlIndex: 0 };
+
+	const rejected = await tool.execute("call", { ...args, findText: `  ${encoded}  ` });
+	assert.equal(rejected.isError, true);
+	assert.match(rejected.content[0].text, /findText is a JSON-encoded array; pass an array of strings directly/);
+
+	const found = await tool.execute("call", { ...args, findText: terms });
+	assert.match(found.content[0].text, /"example\.com" ×1/);
+	assert.match(found.content[0].text, /"reserved" ×1/);
+
+	storeFetchedContent(`JSON example: ${encoded}`);
+	const literal = await tool.execute("call", { ...args, findText: [encoded] });
+	assert.equal(literal.details.matchCount, 1);
+	assert.doesNotMatch(literal.content[0].text, /no matches/i);
+});
