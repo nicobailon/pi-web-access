@@ -22,7 +22,7 @@ async function withHome(config, run) {
 function runChild(script, env = {}) {
 	const childEnv = { ...process.env };
 	for (const key of [
-		"PI_CODING_AGENT_DIR", "XDG_CONFIG_HOME", "DEEPSEEK_API_KEY", "OPENAI_API_KEY", "BRAVE_API_KEY", "PARALLEL_API_KEY",
+		"PI_CODING_AGENT_DIR", "XDG_CONFIG_HOME", "DEEPSEEK_API_KEY", "PI_DEEPSEEK_BASE_URL", "PI_DEEPSEEK_GATEWAY_MODEL", "OPENAI_API_KEY", "BRAVE_API_KEY", "PARALLEL_API_KEY",
 		"TINYFISH_API_KEY", "SEARCHINFINITY_API_KEY", "QUERIT_API_KEY", "TAVILY_API_KEY", "FIRECRAWL_API_KEY",
 		"JINA_API_KEY", "KAGI_API_KEY", "BOCHA_API_KEY", "OLLAMA_API_KEY", "SEARXNG_BASE_URL",
 		"EXA_API_KEY", "PERPLEXITY_API_KEY", "GEMINI_API_KEY",
@@ -192,6 +192,143 @@ test("DeepSeek includeContent requests native page content and maps inlineConten
 	]);
 	assert.equal(output.withContent.results.length, 2);
 	assert.equal(output.without.inlineContent, undefined);
+}));
+
+const gatewayConfig = {
+	deepseekApiKey: "test-key",
+	deepseekBaseUrl: "https://gateway.example/proxy/",
+	deepseekGatewayModel: "example/tool-model",
+};
+
+test("DeepSeek Gateway pins both tools' inputs and consumes tool results, never host-model prose", () => withHome(gatewayConfig, (home) => {
+	const out = runChild(`
+		const calls = [];
+		globalThis.fetch = async (url, init) => {
+			const body = JSON.parse(init.body);
+			calls.push({ url: String(url), headers: Object.fromEntries(new Headers(init.headers)), body });
+			const name = body.tools?.[0]?.name;
+			const result = name === "deepseek_search"
+				? { results: [{ url: "https://example.com/a", title: "Source", summary: "Snippet", content: "Original" }] }
+				: { title: "Page", content: "# Original page" };
+			return Response.json({ content: [
+				{ type: "text", text: "invented host answer" },
+				{ type: "tool-result", toolName: name, preliminary: true, result: {} },
+				{ type: "tool-result", toolName: name, result },
+			] });
+		};
+		const { searchWithDeepSeek, extractWithDeepSeek } = await import(${JSON.stringify(deepseekModuleUrl)});
+		const search = await searchWithDeepSeek("release", { domainFilter: ["example.com"], numResults: 2, includeContent: true });
+		process.env.PI_DEEPSEEK_GATEWAY_MODEL = "example/override";
+		const page = await extractWithDeepSeek("https://example.com/a", undefined, { lookup: async () => [{ address: "93.184.216.34", family: 4 }] });
+		console.log(JSON.stringify({ calls, search, page }));
+	`, { PI_CODING_AGENT_DIR: home });
+	const [search, fetch] = out.calls;
+	for (const call of out.calls) {
+		assert.equal(call.url, "https://gateway.example/proxy/v4/ai/language-model");
+		assert.equal(call.headers.authorization, "Bearer test-key");
+		assert.equal(call.headers["ai-gateway-protocol-version"], "0.0.1");
+		assert.equal(call.headers["ai-language-model-specification-version"], "4");
+		assert.equal(call.headers["ai-language-model-streaming"], "false");
+		assert.deepEqual(call.body.toolChoice, { type: "required" });
+	}
+	assert.equal(search.headers["ai-language-model-id"], "example/tool-model");
+	assert.equal(fetch.headers["ai-language-model-id"], "example/override");
+	assert.deepEqual(search.body.tools, [{ type: "provider", id: "gateway.deepseek_search", name: "deepseek_search",
+		args: { query: "release site:example.com", count: 2, needContent: true } }]);
+	assert.deepEqual(fetch.body.tools, [{ type: "provider", id: "gateway.deepseek_fetch", name: "deepseek_fetch",
+		args: { url: "https://example.com/a" } }]);
+	assert.equal(out.search.inlineContent[0].content, "Original");
+	assert.doesNotMatch(out.search.answer, /invented/);
+	assert.equal(out.page.content, "# Original page");
+}));
+
+for (const fromEnv of [false, true]) {
+	const source = fromEnv ? "PI_WEB_ACCESS_RETRIEVAL_ONLY=1" : "retrievalOnly: true";
+	test(`DeepSeek Gateway search and fetch send no model requests under ${source}`, () => withHome({
+		...gatewayConfig, retrievalOnly: !fromEnv,
+	}, (home) => {
+		const out = runChild(`
+			const { searchWithDeepSeek, extractWithDeepSeek } = await import(${JSON.stringify(deepseekModuleUrl)});
+			const calls = [];
+			globalThis.fetch = async url => { calls.push(String(url)); throw new Error("unexpected request"); };
+			const results = await Promise.allSettled([
+				searchWithDeepSeek("q"),
+				extractWithDeepSeek("https://example.com/a", undefined, { lookup: async () => [{ address: "93.184.216.34", family: 4 }] }),
+			]);
+			console.log(JSON.stringify({ calls, errors: results.map(r => r.reason?.message) }));
+		`, { PI_CODING_AGENT_DIR: home, PI_WEB_ACCESS_RETRIEVAL_ONLY: fromEnv ? "1" : "0" });
+		assert.deepEqual(out.calls, []);
+		for (const error of out.errors) {
+			assert.match(error, /DeepSeek Gateway is blocked by the retrieval-only policy/);
+			assert.ok(error.includes(source), error);
+		}
+	}));
+}
+
+test("a Gateway root and key without a gateway model keep native REST with or without retrieval-only mode", () => withHome({
+	deepseekBaseUrl: "https://ai-gateway.vercel.sh", deepseekApiKey: "vck_test_fixture",
+}, (home) => {
+	const script = `
+		const { searchWithDeepSeek, extractWithDeepSeek } = await import(${JSON.stringify(deepseekModuleUrl)});
+		const calls = [];
+		globalThis.fetch = async (url, init) => {
+			calls.push([String(url), JSON.parse(init.body), new Headers(init.headers).has("ai-language-model-id")]);
+			return Response.json({ results: [], content: "Original" });
+		};
+		await searchWithDeepSeek("q");
+		await extractWithDeepSeek("https://example.com/a", undefined, { lookup: async () => [{ address: "93.184.216.34", family: 4 }] });
+		console.log(JSON.stringify(calls));
+	`;
+	for (const retrievalOnly of ["0", "1"]) {
+		const calls = runChild(script, { PI_CODING_AGENT_DIR: home, PI_WEB_ACCESS_RETRIEVAL_ONLY: retrievalOnly });
+		assert.deepEqual(calls, [
+			["https://ai-gateway.vercel.sh/v1/tools/search", { query: "q", count: 5 }, false],
+			["https://ai-gateway.vercel.sh/v1/tools/fetch", { url: "https://example.com/a" }, false],
+		]);
+	}
+}));
+
+test("DeepSeek Gateway requires an explicit endpoint and rejects invalid model settings before sending", () => withHome({
+	deepseekApiKey: "test-key", deepseekGatewayModel: "example/model",
+}, (home) => {
+	const errors = runChild(`
+		const { searchWithDeepSeek } = await import(${JSON.stringify(deepseekModuleUrl)});
+		globalThis.fetch = async () => { throw new Error("unexpected network request"); };
+		const errors = [];
+		try { await searchWithDeepSeek("q"); } catch (e) { errors.push(e.message); }
+		process.env.PI_DEEPSEEK_BASE_URL = "https://gateway.example";
+		process.env.PI_DEEPSEEK_GATEWAY_MODEL = " ";
+		try { await searchWithDeepSeek("q"); } catch (e) { errors.push(e.message); }
+		console.log(JSON.stringify(errors));
+	`, { PI_CODING_AGENT_DIR: home });
+	assert.match(errors[0], /deepseekBaseUrl|PI_DEEPSEEK_BASE_URL/);
+	assert.match(errors[1], /deepseekGatewayModel|PI_DEEPSEEK_GATEWAY_MODEL/);
+}));
+
+test("DeepSeek Gateway rejects missing or failed tool results and keeps target checks ahead of the request", () => withHome(gatewayConfig, (home) => {
+	const out = runChild(`
+		const { searchWithDeepSeek, extractWithDeepSeek } = await import(${JSON.stringify(deepseekModuleUrl)});
+		const replies = [
+			[{ type: "text", text: "not evidence" }, { type: "tool-result", toolName: "deepseek_fetch", result: {results: []} }],
+			[{ type: "tool-result", toolName: "deepseek_search", result: { error: "rate_limit", statusCode: 429, message: "limited test-key" } }],
+			[{ type: "tool-result", toolName: "deepseek_search", isError: true, result: "failed test-key" }],
+		];
+		let calls = 0;
+		globalThis.fetch = async () => { calls++; return Response.json({ content: replies.shift() }); };
+		const errors = [];
+		for (let i = 0; i < 3; i++) {
+			try { await searchWithDeepSeek("q"); } catch (e) { errors.push(e.message); }
+		}
+		try { await extractWithDeepSeek("http://127.0.0.1/"); } catch (e) { errors.push(e.message); }
+		try { await extractWithDeepSeek("https://user@93.184.216.34/"); } catch (e) { errors.push(e.message); }
+		console.log(JSON.stringify({ calls, errors }));
+	`, { PI_CODING_AGENT_DIR: home });
+	assert.equal(out.calls, 3);
+	assert.match(out.errors[0], /invalid response.*deepseek_search/i);
+	assert.match(out.errors[1], /429.*limited \[redacted\]/);
+	assert.match(out.errors[2], /failed \[redacted\]/);
+	assert.match(out.errors[3], /Blocked internal/);
+	assert.match(out.errors[4], /must not contain credentials/);
 }));
 
 test("DeepSeek Fetch posts the URL and maps Markdown content", () => withHome({ deepseekApiKey: "ds-key" }, (home) => {

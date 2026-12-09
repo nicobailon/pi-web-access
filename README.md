@@ -737,7 +737,7 @@ These providers accept an API base URL for compatible gateways. Environment vari
 | `bochaBaseUrl` | `BOCHA_BASE_URL` | `/v1/web-search` |
 | `brightdataBaseUrl` | `BRIGHTDATA_BASE_URL` | `/request` (Web Unlocker) |
 | `ceramicBaseUrl` | `CERAMIC_BASE_URL` | `/search` |
-| `deepseekBaseUrl` | `PI_DEEPSEEK_BASE_URL` | `/v1/tools/search`, `/v1/tools/fetch` |
+| `deepseekBaseUrl` | `PI_DEEPSEEK_BASE_URL` | `/v1/tools/search`, `/v1/tools/fetch`; `/v4/ai/language-model` in Gateway mode |
 | `jinaSearchBaseUrl` | `JINA_SEARCH_BASE_URL` | `/{encoded query}` |
 | `kagiBaseUrl` | `KAGI_BASE_URL` | `/api/v1/search`, `/api/v1/extract` |
 | `keenableBaseUrl` | `KEENABLE_BASE_URL` | `/v1/search`, `/v1/search/public` |
@@ -805,6 +805,18 @@ Bright Data Web Unlocker is a paid `fetch_content` fallback after Parallel and b
 **Cloudflare.** Select `provider: "cloudflare"` to search through the [Cloudflare Web Search API](https://developers.cloudflare.com/web-search/), which runs the query on Ceramic, Exa, or Linkup through an AI Gateway and bills it to your AI Gateway credits at each provider's list price, or to a provider key stored on the gateway. Set `cloudflareAccountId` or `CLOUDFLARE_ACCOUNT_ID`, and `cloudflareApiKey` or `CLOUDFLARE_API_KEY` to an API token with **Workers AI Read** and **AI Gateway Read**. These are the same environment variables Pi's Cloudflare provider reads; a key saved with Pi's `/login` is not used here. `cloudflareSearchProvider` (or `CLOUDFLARE_SEARCH_PROVIDER`) picks `"ceramic"` (default), `"exa"`, or `"linkup"`, and `cloudflareGatewayId` (or `CLOUDFLARE_GATEWAY_ID`) picks the gateway (default `"default"`). Cloudflare is explicit-only: it is never chosen by `auto` or `provider: "all"`, but it can be configured as the named provider or added to `searchRouting`. The API returns at most 10 results and has no domain or date filters: with Ceramic, allowed domains become `site:` clauses in the query; for every provider, domain filters are applied to the returned results, so a filtered search can return fewer results than requested. `recencyFilter` is not sent. Result snippets are capped at 500 characters.
 
 **DeepSeek.** Set `deepseekApiKey` or `DEEPSEEK_API_KEY` ([get a key](https://platform.deepseek.com/api_keys)) and select `provider: "deepseek"` to query DeepSeek's [Search API](https://api-docs.deepseek.com/guides/search), which is billed per successful request. DeepSeek is explicit-only: it is never chosen by `auto` or `provider: "all"`, but it can be configured as the named provider or added to `searchRouting`. Allowed domains become `site:` clauses, excluded domains become `-site:` clauses, and `recencyFilter` becomes an `after:` date in the query. DeepSeek accepts at most 128 characters per query including those clauses, so a longer query fails before any request is sent. Each result's snippet is DeepSeek's model-oriented `summary`, capped at 800 characters. With `includeContent: true`, the request sets `need_content: true` and DeepSeek's native page content is returned as inline content, so pages the provider already fetched are not fetched again; this does not change the per-request price. DeepSeek Fetch is also available as an opt-in `fetch_content` provider: add `deepseek` to `fetchRouting.providers` (it is not in the default fetch order) and set `fetchRouting.allowRemoteHostedProviders` to `true`. It calls `POST https://api.deepseek.com/v1/tools/fetch` and returns the page as Markdown, sharing `deepseekApiKey`/`DEEPSEEK_API_KEY` with search. The target URL is validated locally before the API request, and the key is stripped from cross-origin API redirects. DeepSeek bills each successful Fetch, and `auto`/`all` never select it.
+
+To use [Vercel AI Gateway's DeepSeek tools](https://vercel.com/docs/ai-gateway/models-and-providers/web-search#using-deepseek-search), configure the gateway root (without `/v1` or `/v4/ai`), a gateway credential, and a host model that supports tool calling:
+
+```json
+{
+  "deepseekBaseUrl": "https://ai-gateway.vercel.sh",
+  "deepseekApiKey": "$AI_GATEWAY_API_KEY",
+  "deepseekGatewayModel": "openai/gpt-6.1-terra"
+}
+```
+
+`PI_DEEPSEEK_GATEWAY_MODEL` overrides `deepseekGatewayModel`. Without a model setting, search and fetch still use native DeepSeek REST, even with a custom base URL. Gateway mode pins the query or URL and returns the tool result, not model-generated prose. The gateway and host model process the request and tool output; host-model tokens are billed separately from tool calls. [Retrieval-only mode](#retrieval-only-mode) blocks Gateway search and fetch because they call a host model; it still permits native DeepSeek REST. The hosted-fetch opt-in above still applies.
 
 **Tavily key pool.** Set `TAVILY_API_KEY_1` through `TAVILY_API_KEY_20` to try another key when Tavily returns HTTP 401, 402, 403, 429, or 432. `TAVILY_API_KEY_INDEX` picks the first slot to try (default `1`). Search tries each distinct numbered key once, wrapping around, then tries `tavilyApiKey` / `TAVILY_API_KEY`. Explicit `$VAR` and `!command` sources still fail closed. All attempts share the 60-second search deadline.
 
