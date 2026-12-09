@@ -141,14 +141,23 @@ async function postPerplexity(
 	const timedOut = () => timeout.aborted && !options.signal?.aborted;
 	const timeoutError = () => new Error("Perplexity API error 408: request timed out");
 
+	const headers: Record<string, string> = {
+		Authorization: `Bearer ${apiKey}`,
+		"Content-Type": "application/json",
+	};
+	try {
+		if (new URL(apiUrl).hostname.toLowerCase() === "api.perplexity.ai") {
+			headers["X-Pplx-Integration"] = "pi-web-access";
+		}
+	} catch {
+		// Ignore malformed URL; fetch will surface the error.
+	}
+
 	let response: Response;
 	try {
 		response = await fetchWithCredentialRedirects(apiUrl, {
 			method: "POST",
-			headers: {
-				Authorization: `Bearer ${apiKey}`,
-				"Content-Type": "application/json",
-			},
+			headers,
 			body: JSON.stringify(body),
 			signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
 		}, ["Authorization"]);
