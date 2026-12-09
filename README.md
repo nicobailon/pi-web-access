@@ -816,7 +816,7 @@ To use [Vercel AI Gateway's DeepSeek tools](https://vercel.com/docs/ai-gateway/m
 }
 ```
 
-`PI_DEEPSEEK_GATEWAY_MODEL` overrides `deepseekGatewayModel`. Without a model setting, search and fetch still use native DeepSeek REST, even with a custom base URL. Gateway mode pins the query or URL and returns the tool result, not model-generated prose. The gateway and host model process the request and tool output; host-model tokens are billed separately from tool calls. The hosted-fetch opt-in above still applies.
+`PI_DEEPSEEK_GATEWAY_MODEL` overrides `deepseekGatewayModel`. Without a model setting, search and fetch still use native DeepSeek REST, even with a custom base URL. Gateway mode pins the query or URL and returns the tool result, not model-generated prose. The gateway and host model process the request and tool output; host-model tokens are billed separately from tool calls. [Retrieval-only mode](#retrieval-only-mode) blocks Gateway search and fetch because they call a host model; it still permits native DeepSeek REST. The hosted-fetch opt-in above still applies.
 
 **Tavily key pool.** Set `TAVILY_API_KEY_1` through `TAVILY_API_KEY_20` to try another key when Tavily returns HTTP 401, 402, 403, 429, or 432. `TAVILY_API_KEY_INDEX` picks the first slot to try (default `1`). Search tries each distinct numbered key once, wrapping around, then tries `tavilyApiKey` / `TAVILY_API_KEY`. Explicit `$VAR` and `!command` sources still fail closed. All attempts share the 60-second search deadline.
 

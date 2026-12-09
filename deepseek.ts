@@ -3,6 +3,7 @@ import { activityMonitor } from "./activity.ts";
 import { normalizeDomain } from "./domain-filter-normalization.ts";
 import type { ExtractedContent, ExtractOptions } from "./extract.ts";
 import type { SearchOptions, SearchResponse } from "./perplexity.ts";
+import { getRetrievalOnlyPolicy, retrievalOnlyError } from "./retrieval-only.ts";
 import { formatSearchResultsAsAnswer } from "./search-answer-formatting.ts";
 import { normalizeSearchResultCount } from "./search-result-count-normalization.ts";
 import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
@@ -240,6 +241,7 @@ async function requestDeepSeek(input: DeepSeekInput, apiKey: string, signal: Abo
 	let body: object = input;
 	const headers: Record<string, string> = { Accept: "application/json", "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` };
 	if (model !== undefined) {
+		if (getRetrievalOnlyPolicy().enabled) throw retrievalOnlyError("DeepSeek Gateway");
 		if (typeof model !== "string" || !model.trim()) throw new Error("Invalid configuration: deepseekGatewayModel must be a non-empty model ID");
 		if (config.deepseekBaseUrl === undefined && process.env.PI_DEEPSEEK_BASE_URL === undefined) {
 			throw new Error("Invalid configuration: deepseekGatewayModel requires deepseekBaseUrl or PI_DEEPSEEK_BASE_URL");

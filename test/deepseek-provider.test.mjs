@@ -242,10 +242,33 @@ test("DeepSeek Gateway pins both tools' inputs and consumes tool results, never 
 	assert.equal(out.page.content, "# Original page");
 }));
 
-test("DeepSeek Gateway root and gateway-looking key alone do not switch the REST protocol", () => withHome({
+for (const fromEnv of [false, true]) {
+	const source = fromEnv ? "PI_WEB_ACCESS_RETRIEVAL_ONLY=1" : "retrievalOnly: true";
+	test(`DeepSeek Gateway search and fetch send no model requests under ${source}`, () => withHome({
+		...gatewayConfig, retrievalOnly: !fromEnv,
+	}, (home) => {
+		const out = runChild(`
+			const { searchWithDeepSeek, extractWithDeepSeek } = await import(${JSON.stringify(deepseekModuleUrl)});
+			const calls = [];
+			globalThis.fetch = async url => { calls.push(String(url)); throw new Error("unexpected request"); };
+			const results = await Promise.allSettled([
+				searchWithDeepSeek("q"),
+				extractWithDeepSeek("https://example.com/a", undefined, { lookup: async () => [{ address: "93.184.216.34", family: 4 }] }),
+			]);
+			console.log(JSON.stringify({ calls, errors: results.map(r => r.reason?.message) }));
+		`, { PI_CODING_AGENT_DIR: home, PI_WEB_ACCESS_RETRIEVAL_ONLY: fromEnv ? "1" : "0" });
+		assert.deepEqual(out.calls, []);
+		for (const error of out.errors) {
+			assert.match(error, /DeepSeek Gateway is blocked by the retrieval-only policy/);
+			assert.ok(error.includes(source), error);
+		}
+	}));
+}
+
+test("a Gateway root and key without a gateway model keep native REST with or without retrieval-only mode", () => withHome({
 	deepseekBaseUrl: "https://ai-gateway.vercel.sh", deepseekApiKey: "vck_test_fixture",
 }, (home) => {
-	const calls = runChild(`
+	const script = `
 		const { searchWithDeepSeek, extractWithDeepSeek } = await import(${JSON.stringify(deepseekModuleUrl)});
 		const calls = [];
 		globalThis.fetch = async (url, init) => {
@@ -255,11 +278,14 @@ test("DeepSeek Gateway root and gateway-looking key alone do not switch the REST
 		await searchWithDeepSeek("q");
 		await extractWithDeepSeek("https://example.com/a", undefined, { lookup: async () => [{ address: "93.184.216.34", family: 4 }] });
 		console.log(JSON.stringify(calls));
-	`, { PI_CODING_AGENT_DIR: home });
-	assert.deepEqual(calls, [
-		["https://ai-gateway.vercel.sh/v1/tools/search", { query: "q", count: 5 }, false],
-		["https://ai-gateway.vercel.sh/v1/tools/fetch", { url: "https://example.com/a" }, false],
-	]);
+	`;
+	for (const retrievalOnly of ["0", "1"]) {
+		const calls = runChild(script, { PI_CODING_AGENT_DIR: home, PI_WEB_ACCESS_RETRIEVAL_ONLY: retrievalOnly });
+		assert.deepEqual(calls, [
+			["https://ai-gateway.vercel.sh/v1/tools/search", { query: "q", count: 5 }, false],
+			["https://ai-gateway.vercel.sh/v1/tools/fetch", { url: "https://example.com/a" }, false],
+		]);
+	}
 }));
 
 test("DeepSeek Gateway requires an explicit endpoint and rejects invalid model settings before sending", () => withHome({
