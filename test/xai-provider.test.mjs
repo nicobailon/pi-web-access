@@ -7,6 +7,7 @@ import { test } from "node:test";
 
 const xaiModuleUrl = new URL("../xai-search.ts", import.meta.url).href;
 const searchModuleUrl = new URL("../gemini-search.ts", import.meta.url).href;
+const geminiWebModuleUrl = new URL("../gemini-web.ts", import.meta.url).href;
 const curatorPageModuleUrl = new URL("../curator-page.ts", import.meta.url).href;
 
 async function createHome(config) {
@@ -267,6 +268,10 @@ test("xAI is never part of auto fallback, even with a key configured", async () 
 	const child = runChild(`
 		const calls = [];
 		globalThis.fetch = async (url) => { calls.push(String(url)); throw new Error("unexpected auto provider"); };
+		// Gemini Web bypasses globalThis.fetch (undici), so fail it explicitly;
+		// anonymous requests would otherwise reach the network and succeed.
+		const { setGeminiFetchOverrideForTests } = await import(${JSON.stringify(geminiWebModuleUrl)});
+		setGeminiFetchOverrideForTests(async () => new Response("gemini web down", { status: 503 }));
 		const { search } = await import(${JSON.stringify(searchModuleUrl)});
 		try { await search("auto", { provider: "auto" }); console.log(JSON.stringify({ ok: true, calls })); }
 		catch (error) { console.log(JSON.stringify({ ok: false, error: String(error), calls })); }

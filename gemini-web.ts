@@ -216,6 +216,26 @@ interface GeminiWebResult {
 	errorMessage?: string;
 }
 
+// Gemini Web error responses that arrive as a 200 with this boilerplate text
+// instead of an HTTP error or a real answer.
+const GEMINI_WEB_ERROR_BOILERPLATE = [
+	"I seem to be encountering an error",
+	"I'm having a hard time fulfilling your request",
+	"I encountered an error doing what you asked",
+];
+
+function tryParseStreamText(rawText: string): string | null {
+	try {
+		return parseStreamGenerateResponse(rawText).text || null;
+	} catch {
+		return null;
+	}
+}
+
+function isErrorBoilerplate(text: string | null): boolean {
+	return !!text && GEMINI_WEB_ERROR_BOILERPLATE.some((pattern) => text.includes(pattern));
+}
+
 async function runGeminiWebOnce(
 	prompt: string,
 	cookieMap: CookieMap,
@@ -225,8 +245,12 @@ async function runGeminiWebOnce(
 	signal?: AbortSignal,
 ): Promise<GeminiWebResult> {
 	const effectiveSignal = withTimeout(signal, timeoutMs);
-	const cookieHeader = buildCookieHeader(cookieMap);
-	const accessToken = await fetchAccessToken(cookieHeader, effectiveSignal);
+	const hasCookies = Object.keys(cookieMap).length > 0;
+	const cookieHeader = hasCookies ? buildCookieHeader(cookieMap) : "";
+	// The app page can serve the sign-in screen even with valid cookies, which
+	// yields an unusable token. StreamGenerate still accepts anonymous requests,
+	// so a missing token is not fatal; the request simply goes out unauthenticated.
+	const accessToken = hasCookies ? await fetchAccessToken(cookieHeader, effectiveSignal) : null;
 
 	const uploaded: Array<{ id: string; name: string }> = [];
 	if (files) {
@@ -236,35 +260,50 @@ async function runGeminiWebOnce(
 	}
 
 	const fReq = buildFReqPayload(prompt, uploaded);
-	const params = new URLSearchParams();
-	params.set("at", accessToken);
-	params.set("f.req", fReq);
-
-	const res = await (await resolveGeminiFetch())(GEMINI_STREAM_GENERATE_URL, {
-		method: "POST",
-		redirect: "error",
-		headers: {
+	const send = (authenticated: boolean) => {
+		const params = new URLSearchParams();
+		if (authenticated && accessToken) params.set("at", accessToken);
+		params.set("f.req", fReq);
+		const headers: Record<string, string> = {
 			"content-type": "application/x-www-form-urlencoded;charset=utf-8",
 			host: "gemini.google.com",
 			origin: "https://gemini.google.com",
 			referer: "https://gemini.google.com/",
 			"x-same-domain": "1",
 			"user-agent": USER_AGENT,
-			cookie: cookieHeader,
 			[MODEL_HEADER_NAME]: MODEL_HEADERS[model],
-		},
-		body: params.toString(),
-		signal: effectiveSignal,
-	});
+		};
+		if (authenticated) headers.cookie = cookieHeader;
+		return (resolveGeminiFetch() as Promise<typeof fetch>).then((fetchFn) =>
+			fetchFn(GEMINI_STREAM_GENERATE_URL, {
+				method: "POST",
+				redirect: "error",
+				headers,
+				body: params.toString(),
+				signal: effectiveSignal,
+			}),
+		);
+	};
 
-	const rawText = await res.text();
+	let res = await send(hasCookies);
+	let rawText = await res.text();
+
+	// An unusable session does not always fail the request: Google can answer
+	// 200 with generic error boilerplate when the token came from the sign-in
+	// page or the session is not accepted. Retry anonymously in that case,
+	// which StreamGenerate still supports.
+	if (hasCookies && (!res.ok || isErrorBoilerplate(tryParseStreamText(rawText)))) {
+		res = await send(false);
+		rawText = await res.text();
+	}
 
 	if (!res.ok) {
 		return { text: "", errorMessage: `Gemini request failed: ${res.status}` };
 	}
 
+	let parsed: GeminiWebResult;
 	try {
-		return parseStreamGenerateResponse(rawText);
+		parsed = parseStreamGenerateResponse(rawText);
 	} catch (err) {
 		let errorCode: number | undefined;
 		try {
@@ -278,20 +317,38 @@ async function runGeminiWebOnce(
 			errorMessage: err instanceof Error ? err.message : String(err),
 		};
 	}
+
+	// The final answer can still be an error response, for example when the
+	// anonymous retry hits the same server-side failure or the request was
+	// anonymous from the start. Treat it as a failure so callers report it and
+	// another provider can take over instead of passing the boilerplate on.
+	if (isErrorBoilerplate(parsed.text)) {
+		return {
+			text: "",
+			errorMessage: "Gemini Web returned an invalid response: the request ended in Gemini's generic error text.",
+		};
+	}
+
+	return parsed;
 }
 
 async function fetchAccessToken(
 	cookieHeader: string,
 	signal: AbortSignal,
-): Promise<string> {
-	const html = await fetchWithCookieRedirects(GEMINI_APP_URL, cookieHeader, 10, signal);
+): Promise<string | null> {
+	try {
+		const html = await fetchWithCookieRedirects(GEMINI_APP_URL, cookieHeader, 10, signal);
 
-	for (const key of ["SNlM0e", "thykhd"]) {
-		const match = html.match(new RegExp(`"${key}":"(.*?)"`));
-		if (match?.[1]) return match[1];
+		for (const key of ["SNlM0e", "thykhd"]) {
+			const match = html.match(new RegExp(`"${key}":"(.*?)"`));
+			if (match?.[1]) return match[1];
+		}
+	} catch {
+		// The app page may be unreachable or redirect to sign-in; the caller
+		// falls back to an anonymous request instead of failing outright.
 	}
 
-	throw new Error("Unable to authenticate with Gemini. Make sure you're signed into gemini.google.com in a supported Chromium-based browser.");
+	return null;
 }
 
 async function fetchWithCookieRedirects(
