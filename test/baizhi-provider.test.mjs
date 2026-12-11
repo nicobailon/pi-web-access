@@ -165,7 +165,7 @@ test("Baizhi is explicit-only, available to provider arrays, labels and the Cura
 test("real Pi resource loader, extension binding and agent prompt dispatch Baizhi; includeContent does not guess sources", async () => {
 	reset();
 	const { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager } = await import("@earendil-works/pi-coding-agent");
-	const { getModel } = await import("@earendil-works/pi-ai/compat");
+	const { getBuiltinModel } = await import("@earendil-works/pi-ai/providers/all");
 	const { AssistantMessageEventStream } = await import("@earendil-works/pi-ai");
 	const { fileURLToPath } = await import("node:url");
 	const settings = SettingsManager.create(home, home);
@@ -173,7 +173,7 @@ test("real Pi resource loader, extension binding and agent prompt dispatch Baizh
 	const loader = new DefaultResourceLoader({ cwd: home, agentDir: home, settingsManager: settings, noContextFiles: true, noSkills: true, noPromptTemplates: true, noThemes: true, additionalExtensionPaths: [fileURLToPath(new URL("../index.ts", import.meta.url))] });
 	await loader.reload();
 	assert.deepEqual(loader.getExtensions().errors, []);
-	const { session } = await createAgentSession({ cwd: home, agentDir: home, resourceLoader: loader, settingsManager: settings, sessionManager: SessionManager.inMemory(home), model: getModel("openai", "gpt-4o-mini"), tools: ["web_search"] });
+	const { session } = await createAgentSession({ cwd: home, agentDir: home, resourceLoader: loader, settingsManager: settings, sessionManager: SessionManager.inMemory(home), model: getBuiltinModel("openai", "gpt-4o-mini"), tools: ["web_search"] });
 	const errors = [], events = [];
 	try {
 		await session.modelRuntime.setRuntimeApiKey("openai", "synthetic-model-key-never-sent");

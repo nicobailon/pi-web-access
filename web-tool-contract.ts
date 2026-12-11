@@ -2,7 +2,7 @@
 // MCP server (mcp-server.ts) both drive tools through WebToolCore so tool
 // behavior lives in one place; each host keeps its own schemas and transport.
 
-import type { Usage } from "@earendil-works/pi-ai/compat";
+import type { Usage } from "@earendil-works/pi-ai";
 import type { FindMode } from "./content-find.ts";
 import type { PageExtraction } from "./field-extract.ts";
 import type { RecencyFilter } from "./source-check.ts";
