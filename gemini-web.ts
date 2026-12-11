@@ -301,8 +301,9 @@ async function runGeminiWebOnce(
 		return { text: "", errorMessage: `Gemini request failed: ${res.status}` };
 	}
 
+	let parsed: GeminiWebResult;
 	try {
-		return parseStreamGenerateResponse(rawText);
+		parsed = parseStreamGenerateResponse(rawText);
 	} catch (err) {
 		let errorCode: number | undefined;
 		try {
@@ -316,6 +317,19 @@ async function runGeminiWebOnce(
 			errorMessage: err instanceof Error ? err.message : String(err),
 		};
 	}
+
+	// The final answer can still be an error response, for example when the
+	// anonymous retry hits the same server-side failure or the request was
+	// anonymous from the start. Treat it as a failure so callers report it and
+	// another provider can take over instead of passing the boilerplate on.
+	if (isErrorBoilerplate(parsed.text)) {
+		return {
+			text: "",
+			errorMessage: "Gemini Web returned an invalid response: the request ended in Gemini's generic error text.",
+		};
+	}
+
+	return parsed;
 }
 
 async function fetchAccessToken(
