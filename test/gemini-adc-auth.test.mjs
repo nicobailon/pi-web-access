@@ -8,6 +8,7 @@ import { test } from "node:test";
 const geminiApiModuleUrl = new URL("../gemini-api.ts", import.meta.url).href;
 const geminiAdcModuleUrl = new URL("../gemini-adc.ts", import.meta.url).href;
 const geminiSearchModuleUrl = new URL("../gemini-search.ts", import.meta.url).href;
+const geminiWebModuleUrl = new URL("../gemini-web.ts", import.meta.url).href;
 
 function runChild(script, env) {
 	const childEnv = { ...process.env };
@@ -256,6 +257,10 @@ test("Gemini ADC never leaks the access token in errors", async () => {	const ro
 			// Vertex returns 500 with a body that maliciously echoes the token.
 			return new Response(JSON.stringify({ error: { message: "boom super-secret-adc-token-12345" } }), { status: 500 });
 		};
+		// Gemini Web bypasses globalThis.fetch (undici), so fail it explicitly;
+		// anonymous requests would otherwise reach the network and succeed.
+		const { setGeminiFetchOverrideForTests } = await import(${JSON.stringify(geminiWebModuleUrl)});
+		setGeminiFetchOverrideForTests(async () => new Response(JSON.stringify({ error: { message: "boom super-secret-adc-token-12345" } }), { status: 500 }));
 		const { search } = await import(${JSON.stringify(geminiSearchModuleUrl)});
 		let threw = null;
 		try {
@@ -491,6 +496,10 @@ test("Gemini ADC metadata server 500 surfaces as a transient Error without leaki
 			}
 			throw new Error("Unexpected fetch: " + String(url));
 		};
+		// Gemini Web bypasses globalThis.fetch (undici), so fail it explicitly;
+		// anonymous requests would otherwise reach the network and succeed.
+		const { setGeminiFetchOverrideForTests } = await import(${JSON.stringify(geminiWebModuleUrl)});
+		setGeminiFetchOverrideForTests(async () => new Response("gemini web boom", { status: 500 }));
 		const adc = await import(${JSON.stringify(geminiAdcModuleUrl)});
 		const { search } = await import(${JSON.stringify(geminiSearchModuleUrl)});
 		let tokenThrew = null;
@@ -547,6 +556,10 @@ test("Gemini ADC metadata server 500 surfaces as a transient Error without leaki
 			}
 			throw new Error("Unexpected fetch: " + String(url));
 		};
+		// Gemini Web bypasses globalThis.fetch (undici), so fail it explicitly;
+		// anonymous requests would otherwise reach the network and succeed.
+		const { setGeminiFetchOverrideForTests } = await import(${JSON.stringify(geminiWebModuleUrl)});
+		setGeminiFetchOverrideForTests(async () => new Response("gemini web overloaded", { status: 503 }));
 		const { search } = await import(${JSON.stringify(geminiSearchModuleUrl)});
 		const result = await search("query", { provider: "auto" });
 		console.log(JSON.stringify({ provider: result.provider, calls }));
@@ -575,6 +588,10 @@ test("Gemini ADC metadata server 500 surfaces as a transient Error without leaki
 			}
 			return new Response(JSON.stringify({ error: { message: "boom secret-metadata-token-999" } }), { status: 500 });
 		};
+		// Gemini Web bypasses globalThis.fetch (undici), so fail it explicitly;
+		// anonymous requests would otherwise reach the network and succeed.
+		const { setGeminiFetchOverrideForTests } = await import(${JSON.stringify(geminiWebModuleUrl)});
+		setGeminiFetchOverrideForTests(async () => new Response(JSON.stringify({ error: { message: "boom secret-metadata-token-999" } }), { status: 500 }));
 		const { search } = await import(${JSON.stringify(geminiSearchModuleUrl)});
 		let threw = null;
 		try {
