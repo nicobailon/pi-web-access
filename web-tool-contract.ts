@@ -4,6 +4,7 @@
 
 import type { Usage } from "@earendil-works/pi-ai/compat";
 import type { FindMode } from "./content-find.ts";
+import type { ExaSearchType } from "./exa.ts";
 import type { PageExtraction } from "./field-extract.ts";
 import type { RecencyFilter } from "./source-check.ts";
 
@@ -50,6 +51,12 @@ export interface WebSearchCallParams {
 	recencyFilter?: RecencyFilter;
 	domainFilter?: string[];
 	category?: string;
+	/** Exa only: retrieval depth. */
+	searchType?: ExaSearchType;
+	/** Exa only: ISO 8601 date or date-time; only results published after it are returned. */
+	publishedAfter?: string;
+	/** Exa only: ISO 8601 date or date-time; only results published before it are returned. */
+	publishedBefore?: string;
 	provider?: string | string[];
 	proxy?: string;
 }

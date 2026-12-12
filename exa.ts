@@ -49,7 +49,18 @@ export interface ExaSearchOptions extends SearchOptions {
 	objective?: string;
 	/** Restrict results to an Exa content category (e.g. "publication", "news", "company"). */
 	category?: string;
+	/** Retrieval depth; absent keeps Exa's `auto`. `deep-lite` adds synthesis at a lower price than `deep`. */
+	searchType?: ExaSearchType;
+	/** ISO 8601 date or date-time; only results published after it are returned. */
+	publishedAfter?: string;
+	/** ISO 8601 date or date-time; only results published before it are returned. */
+	publishedBefore?: string;
 }
+
+/** Exa's current search types; its legacy `instant`/`fast`/`deep-reasoning` aliases are not offered. */
+export const EXA_SEARCH_TYPES = ["auto", "lite", "deep-lite", "deep"] as const;
+
+export type ExaSearchType = (typeof EXA_SEARCH_TYPES)[number];
 
 type McpParsedResult = { title: string; url: string; content: string; publishedDate?: string; author?: string };
 
@@ -134,15 +145,45 @@ function mapDomainFilter(domainFilter: string[] | undefined): { includeDomains?:
 }
 
 function exaSearchArgs(query: string, options: ExaSearchOptions): Record<string, unknown> {
-	const startDate = options.recencyFilter ? recencyToStartDate(options.recencyFilter) : null;
+	// `recencyFilter` and `publishedAfter` both set Exa's floor; assertPublishedWindow rejects a call
+	// that sets both, so the absolute date simply wins here.
+	const startDate = options.publishedAfter ?? (options.recencyFilter ? recencyToStartDate(options.recencyFilter) : null);
 	return {
 		query,
-		type: "auto",
+		type: options.searchType ?? "auto",
 		numResults: options.numResults ?? 5,
 		...mapDomainFilter(options.domainFilter),
 		...(options.category ? { category: options.category } : {}),
 		...(startDate ? { startPublishedDate: startDate } : {}),
+		...(options.publishedBefore ? { endPublishedDate: options.publishedBefore } : {}),
 	};
+}
+
+/**
+ * Exa answers a malformed date with a 400, so a typo fails here instead of costing a request.
+ * Date.parse alone would also take "12/10/2026", so the ISO shape is checked first. A result is
+ * compared against this instant, so a bare date means 00:00Z of that day: an end date without a
+ * time therefore excludes that day's own publications unless it carries one.
+ */
+const ISO_DATE_SHAPE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})?)?$/;
+
+function assertIsoDate(label: "publishedAfter" | "publishedBefore", value: string | undefined): void {
+	if (!value) return;
+	if (ISO_DATE_SHAPE.test(value) && !Number.isNaN(Date.parse(value))) return;
+	throw new Error(`Exa ${label} must be an ISO 8601 date or date-time, got "${value}"`);
+}
+
+/** Two floors, or an inverted window, are caller mistakes Exa would answer with silence. */
+function assertPublishedWindow(options: ExaSearchOptions): void {
+	if (options.publishedAfter && options.recencyFilter) {
+		throw new Error("Exa publishedAfter sets the same floor as recencyFilter; pass one, not both");
+	}
+	assertIsoDate("publishedAfter", options.publishedAfter);
+	assertIsoDate("publishedBefore", options.publishedBefore);
+	if (options.publishedAfter && options.publishedBefore
+		&& Date.parse(options.publishedAfter) > Date.parse(options.publishedBefore)) {
+		throw new Error(`Exa publishedAfter (${options.publishedAfter}) is later than publishedBefore (${options.publishedBefore})`);
+	}
 }
 
 function normalizeHighlights(value: unknown): string[] {
@@ -469,7 +510,7 @@ async function searchWithFilteredExaMcp(
 async function searchWithExaMcp(query: string, options: ExaSearchOptions = {}): Promise<SearchResponse> {
 	const activityId = activityMonitor.logStart({ type: "api", query });
 	const basicArgs = { query: buildMcpQuery(query, options), numResults: options.numResults ?? 5 };
-	const filtered = !!options.includeContent || !!options.recencyFilter || !!options.domainFilter?.length || !!options.category;
+	const filtered = !!options.includeContent || !!options.recencyFilter || !!options.domainFilter?.length || !!options.category || options.searchType !== undefined || !!options.publishedAfter || !!options.publishedBefore;
 
 	try {
 		const response = filtered
@@ -501,6 +542,7 @@ export function hasExaApiKey(): boolean {
 }
 
 export async function searchWithExa(query: string, options: ExaSearchOptions = {}): Promise<SearchResponse> {
+	assertPublishedWindow(options);
 	const apiKey = await getApiKey(options.signal);
 	if (!apiKey) {
 		return searchWithExaMcp(query, options);
