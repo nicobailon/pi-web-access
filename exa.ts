@@ -144,10 +144,16 @@ function mapDomainFilter(domainFilter: string[] | undefined): { includeDomains?:
 	};
 }
 
+/**
+ * The single floor Exa sees: the absolute date when set, else the recency window's start.
+ * assertPublishedWindow rejects a call that sets both, so the absolute date simply wins here.
+ */
+function resolvedStartDate(options: ExaSearchOptions): string | null {
+	return options.publishedAfter ?? (options.recencyFilter ? recencyToStartDate(options.recencyFilter) : null);
+}
+
 function exaSearchArgs(query: string, options: ExaSearchOptions): Record<string, unknown> {
-	// `recencyFilter` and `publishedAfter` both set Exa's floor; assertPublishedWindow rejects a call
-	// that sets both, so the absolute date simply wins here.
-	const startDate = options.publishedAfter ?? (options.recencyFilter ? recencyToStartDate(options.recencyFilter) : null);
+	const startDate = resolvedStartDate(options);
 	return {
 		query,
 		type: options.searchType ?? "auto",
@@ -169,8 +175,16 @@ const ISO_DATE_SHAPE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9
 
 function assertIsoDate(label: "publishedAfter" | "publishedBefore", value: string | undefined): void {
 	if (!value) return;
-	if (ISO_DATE_SHAPE.test(value) && !Number.isNaN(Date.parse(value))) return;
-	throw new Error(`Exa ${label} must be an ISO 8601 date or date-time, got "${value}"`);
+	if (!ISO_DATE_SHAPE.test(value) || Number.isNaN(Date.parse(value))) {
+		throw new Error(`Exa ${label} must be an ISO 8601 date or date-time, got "${value}"`);
+	}
+	// Date.parse rolls an impossible day such as 2026-02-30 into March instead of failing,
+	// so the calendar day is checked against the month's real length (leap years included).
+	const [, year, month, day] = /^(\d{4})-(\d{2})-(\d{2})/.exec(value) as RegExpExecArray;
+	const daysInMonth = new Date(Date.UTC(Number(year), Number(month), 0)).getUTCDate();
+	if (Number(day) > daysInMonth) {
+		throw new Error(`Exa ${label} must be an ISO 8601 date or date-time, got "${value}"`);
+	}
 }
 
 /** Two floors, or an inverted window, are caller mistakes Exa would answer with silence. */
@@ -180,9 +194,12 @@ function assertPublishedWindow(options: ExaSearchOptions): void {
 	}
 	assertIsoDate("publishedAfter", options.publishedAfter);
 	assertIsoDate("publishedBefore", options.publishedBefore);
-	if (options.publishedAfter && options.publishedBefore
-		&& Date.parse(options.publishedAfter) > Date.parse(options.publishedBefore)) {
-		throw new Error(`Exa publishedAfter (${options.publishedAfter}) is later than publishedBefore (${options.publishedBefore})`);
+	const floor = resolvedStartDate(options);
+	if (floor && options.publishedBefore && Date.parse(floor) > Date.parse(options.publishedBefore)) {
+		if (options.publishedAfter) {
+			throw new Error(`Exa publishedAfter (${options.publishedAfter}) is later than publishedBefore (${options.publishedBefore})`);
+		}
+		throw new Error(`Exa recencyFilter (${options.recencyFilter}) starts later than publishedBefore (${options.publishedBefore})`);
 	}
 }
 

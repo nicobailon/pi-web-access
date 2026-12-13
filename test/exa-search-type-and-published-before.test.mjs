@@ -93,10 +93,12 @@ test("keyed Exa refuses two floors or an inverted window before sending anything
 	const { requests, responses } = await keyedRequestsFor([
 		["two floors", { publishedAfter: "2026-12-08T00:00:00.000Z", recencyFilter: "week" }],
 		["inverted", { publishedAfter: "2026-12-10T00:00:00.000Z", publishedBefore: "2026-12-08T00:00:00.000Z" }],
+		["recency below the ceiling", { recencyFilter: "week", publishedBefore: "2020-01-01" }],
 	]);
 	assert.equal(requests.length, 0);
 	assert.match(responses[0].error, /recencyFilter; pass one, not both/);
 	assert.match(responses[1].error, /is later than publishedBefore/);
+	assert.match(responses[2].error, /recencyFilter \(week\) starts later than publishedBefore/);
 });
 
 test("keyed Exa keeps a date-only publishedBefore as given rather than inventing a time of day", async () => {
@@ -104,17 +106,27 @@ test("keyed Exa keeps a date-only publishedBefore as given rather than inventing
 	assert.equal(requests[0].body.endPublishedDate, "2026-12-10");
 });
 
-test("keyed Exa rejects an unparseable or non-ISO publishedBefore before spending a request", async () => {
+test("keyed Exa rejects an unparseable, non-ISO, or impossible publishedBefore before spending a request", async () => {
 	const { requests, responses } = await keyedRequestsFor([
 		["typo", { publishedBefore: "2026-13-45" }],
 		["prose", { publishedBefore: "last friday" }],
 		["slashed", { publishedBefore: "12/10/2026" }],
 		["floor typo", { publishedAfter: "2026-13-45" }],
+		["february overflow", { publishedBefore: "2026-02-30" }],
+		["non-leap february 29", { publishedAfter: "2025-02-29" }],
 	]);
 	assert.equal(requests.length, 0);
 	for (const response of responses) {
 		assert.match(response.error, /published(After|Before) must be an ISO 8601 date/);
 	}
+});
+
+test("keyed Exa accepts a leap-day and a 31st that exist", async () => {
+	const { requests } = await keyedRequestsFor([
+		["leap day", { publishedAfter: "2024-02-29", publishedBefore: "2024-03-31" }],
+	]);
+	assert.equal(requests[0].body.startPublishedDate, "2024-02-29");
+	assert.equal(requests[0].body.endPublishedDate, "2024-03-31");
 });
 
 test("keyed Exa accepts a full ISO date-time with an offset", async () => {
