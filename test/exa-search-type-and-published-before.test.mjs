@@ -60,7 +60,9 @@ test("keyed Exa forwards searchType as the search type", async () => {
 });
 
 test("keyed Exa forwards publishedBefore as endPublishedDate, unchanged, beside a start date", async () => {
-	const publishedBefore = "2026-12-10T23:59:59.000Z";
+	// The recency floor tracks the real clock, so the ceiling must be computed relative to it:
+	// a fixed past date would eventually fall behind the floor and trip the inversion refusal.
+	const publishedBefore = new Date(Date.now() + 7 * 86_400_000).toISOString();
 	const { requests } = await keyedRequestsFor([["what happened that week", { publishedBefore, recencyFilter: "week" }]]);
 	const { startPublishedDate, ...body } = requests[0].body;
 	assert.ok(Number.isFinite(Date.parse(startPublishedDate)), `startPublishedDate was ${startPublishedDate}`);
