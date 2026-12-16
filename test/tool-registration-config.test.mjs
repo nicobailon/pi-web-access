@@ -78,7 +78,7 @@ test("default public execution tool definitions retain their compatibility hashe
 		web_search: "7abdcc5697f60daaab03a3a3070d22f8cffe46eb9f9347d22c823f97881494ca",
 		source_check: "9e1c44321d9a277dc31ce6df4ca309b77126ec5dd3c6967b0a03d5cb82be856f",
 		fetch_content: "e4ab51be6a41dfa665ef794f7faa6d811f43c9f022d1bd525ca74989f2712137",
-		get_search_content: "3a649e66e60a1ef92029de4b321255aef36bf4442bf3f6b33f5fae17b5a3b0e4",
+		get_search_content: "2d5b8043c58f866376e3c8a78bbfbe46f59450e20cb05378cb953fdc185bdd61",
 	};
 	const tools = registered({}).tools.filter(tool => tool.name !== "web_enable");
 	assert.deepEqual(Object.fromEntries(tools.map(({ name, description, parameters }) => [

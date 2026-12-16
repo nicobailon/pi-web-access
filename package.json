@@ -48,8 +48,7 @@
     "*.ts",
     "CHANGELOG.md",
     "SECURITY.md",
-    "banner.png",
-    "pi-web-fetch-demo.mp4"
+    "banner.png"
   ],
   "devDependencies": {
     "@earendil-works/pi-ai": "1.0.4",
