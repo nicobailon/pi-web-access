@@ -2232,7 +2232,7 @@ export default function (pi: ExtensionAPI) {
 			limit: Type.Optional(Type.Integer({ minimum: 1, maximum: maxInlineContentChars, description: "Characters, default the maximum" })),
 			findText: Type.Optional(Type.Union([
 				Type.String({ minLength: 1, maxLength: 500 }),
-				Type.Array(Type.String({ minLength: 1, maxLength: 500 }), { minItems: 1, maxItems: 10 }),
+				Type.Array(Type.String({ minLength: 1, maxLength: 500 }), { maxItems: 10 }),
 			], { description: "Find passages instead of paging" })),
 			findMode: Type.Optional(StringEnum(["exact", "case-insensitive", "fuzzy"])),
 		}),
