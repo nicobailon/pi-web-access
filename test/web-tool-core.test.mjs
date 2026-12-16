@@ -135,31 +135,6 @@ test("web_search forwards objective to keyed Exa and not to other providers", ()
 	assert.deepEqual(out.bodies.map(body => body.objective), ["Find the API limits."]);
 });
 
-test("web_search forwards the Exa search type and published-date ceiling, and no provider sends them unset", () => {
-	const { out } = runStandalone(`
-		const originalFetch = globalThis.fetch;
-		const bodies = [];
-		globalThis.fetch = async (input, init) => {
-			if (String(input) === "https://api.exa.ai/search") {
-				bodies.push(JSON.parse(init.body));
-				return Response.json({ results: [{ title: "Source", url: "https://example.com/source", highlights: ["Evidence"] }] });
-			}
-			return originalFetch(input, init);
-		};
-		const core = createStandaloneWebToolCore();
-		const filtered = await core.webSearch({ query: "that week", provider: "exa", searchType: "deep-lite", publishedAfter: "2026-12-08", publishedBefore: "2026-12-10T23:59:59.000Z" });
-		const plain = await core.webSearch({ query: "plain", provider: "exa" });
-		const brave = await core.webSearch({ query: "brave", provider: "brave", searchType: "lite", publishedBefore: "2026-12-10T23:59:59.000Z" });
-		return { bodies, filtered, plain, brave };
-	`, { config: { exaApiKey: "exa-test-key" } });
-	assert.equal(out.filtered.isError, undefined);
-	assert.equal(out.plain.isError, undefined);
-	assert.equal(out.brave.isError, undefined);
-	assert.deepEqual(out.bodies.map(body => body.type), ["deep-lite", "auto"]);
-	assert.deepEqual(out.bodies.map(body => body.startPublishedDate), ["2026-12-08", undefined]);
-	assert.deepEqual(out.bodies.map(body => body.endPublishedDate), ["2026-12-10T23:59:59.000Z", undefined]);
-});
-
 test("standalone includeContent waits for page content before returning", () => {
 	const { out, blocked } = runStandalone(`
 		const core = createStandaloneWebToolCore();

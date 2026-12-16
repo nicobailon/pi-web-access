@@ -37,7 +37,7 @@ import { platform } from "node:os";
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { isPerplexityAvailable } from "./perplexity.ts";
-import { EXA_SEARCH_TYPES, isExaAvailable, type ExaSearchType } from "./exa.ts";
+import { isExaAvailable } from "./exa.ts";
 import { isGeminiApiAvailable } from "./gemini-api.ts";
 import { browserCookieAccessHint, getActiveGoogleEmail, getGeminiWebAvailabilityDiagnostic, getGeminiWebAvailabilityDiagnosticDetails, isGeminiWebAvailable } from "./gemini-web.ts";
 import { clearGeminiWebConfigCache, getBrowserCookieSelectionFromConfig, grantBrowserCookieAccessForSession, isBrowserCookieAccessAllowed, revokeBrowserCookieAccessForSession, type BrowserCookieConsent } from "./gemini-web-config.ts";
@@ -213,7 +213,7 @@ const MAX_SUMMARY_GENERATION_DEADLINE_MS = 600_000;
 const FETCH_MODE_DESCRIPTIONS: Record<FetchMode, string> = {
 	readable: "main text as markdown",
 	raw: "exact text body, direct HTTP only; no video or clone options",
-	answer: "answer from fetched content only; no auth",
+	answer: "answer a prompt from fetched content only; no auth",
 	extract: "read typed values named in fields; no auth",
 };
 
@@ -474,9 +474,6 @@ interface PendingCurate {
 	domainFilter?: string[];
 	category?: string;
 	objective?: string;
-	searchType?: ExaSearchType;
-	publishedAfter?: string;
-	publishedBefore?: string;
 	availableProviders: ProviderAvailability;
 	defaultProvider: SearchProvider;
 	searchProvider: SearchProviderSelection;
@@ -770,7 +767,7 @@ export default function (pi: ExtensionAPI) {
 	const allowedSearchProviders = initConfig.webSearch?.allowedProviders === undefined ? RESOLVED_SEARCH_PROVIDERS : getAllowedSearchProviders();
 	const modelProviders = retrievalOnly.enabled ? [] : allowedSearchProviders.filter(provider => provider === "openai" || provider === "xai" || provider === "mistral" || provider === "gemini");
 	// Depends on config only, never on credentials, so definitions stay byte-stable across environments.
-	const providerDescription = `auto, all, name, or names; omit = configured default.${initConfig.webSearch?.allowedProviders === undefined ? "" : ` Allowed: ${allowedSearchProviders.join(", ")}.`}`;
+	const providerDescription = `auto, all, a name, or comma-separated names; omit for the configured default.${initConfig.webSearch?.allowedProviders === undefined ? "" : ` Allowed: ${allowedSearchProviders.join(", ")}.`}`;
 	const curatorRunState = registerCuratorRunLifecycle(pi);
 	const toolNames = resolveToolNames(initConfig);
 	const webSearchEnabled = isToolEnabled(initConfig, "webSearch");
@@ -793,7 +790,7 @@ export default function (pi: ExtensionAPI) {
 	const registeredToolNames = registeredFetchToolNames(coreSettings);
 	const storedContentSources = storedContentSourceNames(coreSettings);
 	const fetchContentStorageNote = getSearchContentEnabled
-		? `Full content stored for ${toolNames.getSearchContent}.`
+		? `Full content is stored for retrieval with ${toolNames.getSearchContent}.`
 		: "Full content is stored, but the retrieval tool is not registered.";
 	const fetchModeDescription = fetchModeConfig.allowedModes
 		.map(mode => `${mode}${mode === fetchModeConfig.defaultMode ? " (default)" : ""}: ${FETCH_MODE_DESCRIPTIONS[mode]}`)
@@ -1283,9 +1280,6 @@ export default function (pi: ExtensionAPI) {
 								objective: pc.objective,
 								includeContent: pc.includeContent,
 								category: pc.category,
-								searchType: pc.searchType,
-								publishedAfter: pc.publishedAfter,
-								publishedBefore: pc.publishedBefore,
 								signal: addSearchSignal,
 								extensionContext: ctx,
 							});
@@ -1441,7 +1435,7 @@ export default function (pi: ExtensionAPI) {
 		label: "Web Search",
 		prepareArguments: (args) => parseStringifiedArrays(args, ["queries", "domainFilter"]) as never,
 		description:
-			`Search the web for sources or answers.${getSearchContentEnabled ? ` Full results stored for ${toolNames.getSearchContent} by responseId.` : ""} Prefer 2-4 queries.${retrievalOnlySuffix}`,
+			`Search the web for sources or answers.${getSearchContentEnabled ? ` Full results are stored for ${toolNames.getSearchContent} by responseId.` : ""} Prefer 2-4 varied queries.${retrievalOnlySuffix}`,
 		promptSnippet:
 			"Web research. Prefer {queries:[...]} with 2-4 varied angles; omit provider unless overriding the default.",
 		parameters: Type.Object({
@@ -1449,24 +1443,21 @@ export default function (pi: ExtensionAPI) {
 			queries: Type.Optional(Type.Array(Type.String(), { description: "Run concurrently (up to three at a time); vary the angle" })),
 			objective: Type.Optional(Type.String({ description: "Goal; Exa API, Parallel" })),
 			numResults: Type.Optional(Type.Integer({ minimum: 1, maximum: 20, description: "Default 5" })),
-			includeContent: Type.Optional(Type.Boolean({ description: "Also fetch page content" })),
+			includeContent: Type.Optional(Type.Boolean({ description: "Also fetch full page content" })),
 			recencyFilter: Type.Optional(StringEnum(["day", "week", "month", "year"])),
-			domainFilter: Type.Optional(Type.Array(Type.String(), { description: "Prefix - excludes" })),
+			domainFilter: Type.Optional(Type.Array(Type.String(), { description: "Prefix - to exclude" })),
 			category: Type.Optional(Type.String({ description: "Exa only, e.g. news" })),
-			searchType: Type.Optional(StringEnum([...EXA_SEARCH_TYPES], { description: "Exa only; deep-lite synthesizes" })),
-			publishedAfter: Type.Optional(Type.String({ description: "Exa only; ISO 8601" })),
-			publishedBefore: Type.Optional(Type.String({ description: "Exa only; ISO 8601" })),
 			...(modelProviders.length > 0 ? { model: Type.Optional(Type.String({ description: `Model ID; needs provider ${modelProviders.join(", ")}` })) } : {}) as { model: TOptional<TString> },
 			provider: Type.Optional(Type.String({ description: providerDescription })),
 			// Both non-default workflows write a summary with a model, so the policy leaves nothing to choose.
 			...(retrievalOnly.enabled ? {} : {
 				workflow: Type.Optional(
 					StringEnum(["none", "summary-review", "auto-summary"], {
-						description: "Default none; summary-review opens curator",
+						description: "Default none; summary-review opens the curator",
 					}),
 				),
 			}) as { workflow: TOptional<TUnsafe<"none" | "summary-review" | "auto-summary">> },
-			proxy: Type.Optional(Type.String({ description: "Proxy; \"\" forces direct" })),
+			proxy: Type.Optional(Type.String({ description: "Proxy URL; omit by default; \"\" forces direct" })),
 		}),
 		outputSchema: webSearchOutputSchema,
 		exposure: toolExposure,
@@ -1565,9 +1556,6 @@ export default function (pi: ExtensionAPI) {
 					domainFilter: params.domainFilter,
 					category: params.category,
 					objective: params.objective,
-					searchType: params.searchType,
-					publishedAfter: params.publishedAfter,
-					publishedBefore: params.publishedBefore,
 					availableProviders,
 					defaultProvider,
 					searchProvider,
@@ -1634,9 +1622,6 @@ export default function (pi: ExtensionAPI) {
 							objective: params.objective,
 							includeContent: params.includeContent,
 							category: params.category,
-							searchType: params.searchType,
-							publishedAfter: params.publishedAfter,
-							publishedBefore: params.publishedBefore,
 							signal: searchSignal,
 							extensionContext: ctx,
 						});
@@ -2016,17 +2001,17 @@ export default function (pi: ExtensionAPI) {
 	if (sourceCheckEnabled) pi.registerTool({
 		name: toolNames.sourceCheck,
 		label: "Source Check",
-		description: "Gather cited passages for a claim.",
+		description: "Gather cited web passages about a claim for manual review.",
 		promptSnippet: "Gather source evidence with passage citations for a claim.",
 		parameters: Type.Object({
 			claim: Type.String({ description: "Assertion to check" }),
 			queries: Type.Optional(Type.Array(Type.String(), { description: "Default: the claim" })),
 			numResults: Type.Optional(Type.Integer({ minimum: 1, maximum: 20, description: "Default 5" })),
-			fetchContent: Type.Optional(Type.Boolean({ description: "Fetch top 5 pages for passages" })),
+			fetchContent: Type.Optional(Type.Boolean({ description: "Fetch top 5 pages for exact passages" })),
 			recencyFilter: Type.Optional(StringEnum(["day", "week", "month", "year"])),
-			domainFilter: Type.Optional(Type.Array(Type.String(), { description: "Prefix - excludes" })),
+			domainFilter: Type.Optional(Type.Array(Type.String(), { description: "Prefix - to exclude" })),
 			provider: Type.Optional(Type.String({ description: providerDescription })),
-			proxy: Type.Optional(Type.String({ description: "Proxy; \"\" forces direct" })),
+			proxy: Type.Optional(Type.String({ description: "Proxy URL; omit by default; \"\" forces direct" })),
 		}),
 		exposure: toolExposure,
 		async execute(_callId, params, signal, _onUpdate, ctx) {
@@ -2043,13 +2028,13 @@ export default function (pi: ExtensionAPI) {
 		parameters: Type.Object({
 			url: Type.Optional(Type.String()),
 			urls: Type.Optional(Type.Array(Type.String())),
-			forceClone: Type.Optional(Type.Boolean({ description: "Clone repos over the size limit" })),
+			forceClone: Type.Optional(Type.Boolean({ description: "Clone GitHub repos over the size limit" })),
 			// prompt and model only steer model routes (answer mode, video analysis), which the policy closes.
 			...(retrievalOnly.enabled ? {} : {
 				prompt: Type.Optional(Type.String({
 					description: fetchModeConfig.allowedModes.includes("answer")
-						? "Video or answer-mode question"
-						: "Video question",
+						? "Question for video analysis or answer mode"
+						: "Question for video analysis",
 				})),
 			}) as { prompt: TOptional<TString> },
 			mode: Type.Optional(StringEnum(fetchModeConfig.allowedModes, {
@@ -2066,18 +2051,18 @@ export default function (pi: ExtensionAPI) {
 				})),
 			} : {}),
 			timestamp: Type.Optional(Type.String({
-				description: "Frame time ('1:23:45') or range ('23:41-25:00'); needs ffmpeg",
+				description: "Video frame time ('1:23:45') or range ('23:41-25:00'); needs ffmpeg",
 			})),
 			frames: Type.Optional(Type.Integer({
 				minimum: 1,
 				maximum: 12,
-				description: "Frames over a range, 5s apart, or the whole video",
+				description: "Frames over a range, 5s apart from one time, or over the video",
 			})),
 			...(retrievalOnly.enabled ? {} : { model: Type.Optional(Type.String({ description: "Gemini model for video analysis" })) }) as { model: TOptional<TString> },
 			auth: Type.Optional(Type.Union([Type.String(), Type.Boolean()], {
-				description: "authFetch profile, or true if only one",
+				description: "authFetch profile name, or true for the only one",
 			})),
-			proxy: Type.Optional(Type.String({ description: "Proxy; \"\" forces direct" })),
+			proxy: Type.Optional(Type.String({ description: "Proxy URL; omit by default; \"\" forces direct" })),
 			redirects: Type.Optional(StringEnum(["same-origin"], {
 				description: "Refuse cross-origin redirects",
 			})),
@@ -2234,7 +2219,7 @@ export default function (pi: ExtensionAPI) {
 		pi.registerTool({
 		name: toolNames.getSearchContent,
 		label: "Get Search Content",
-		description: `Search stored results from ${storedContentSources} by responseId.`,
+		description: `Page through or search stored content from ${storedContentSources} by responseId.`,
 		promptSnippet:
 			`Use after ${storedContentSources} to read stored content; findText finds passages without paging.`,
 		parameters: Type.Object({
@@ -2244,7 +2229,7 @@ export default function (pi: ExtensionAPI) {
 			url: Type.Optional(Type.String()),
 			urlIndex: Type.Optional(Type.Integer({ minimum: 0 })),
 			offset: Type.Optional(Type.Integer({ minimum: 0 })),
-			limit: Type.Optional(Type.Integer({ minimum: 1, maximum: maxInlineContentChars, description: "Characters; default all" })),
+			limit: Type.Optional(Type.Integer({ minimum: 1, maximum: maxInlineContentChars, description: "Characters, default the maximum" })),
 			findText: Type.Optional(Type.Union([
 				Type.String({ minLength: 1, maxLength: 500 }),
 				Type.Array(Type.String({ minLength: 1, maxLength: 500 }), { minItems: 1, maxItems: 10 }),

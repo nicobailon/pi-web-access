@@ -17,6 +17,7 @@ const MAX_EXA_OBJECTIVE_LENGTH = 4096;
 interface WebSearchConfig {
 	exaApiKey?: unknown;
 	exaBaseUrl?: unknown;
+	exaSearchType?: unknown;
 }
 
 interface ExaSearchResponse {
@@ -49,18 +50,12 @@ export interface ExaSearchOptions extends SearchOptions {
 	objective?: string;
 	/** Restrict results to an Exa content category (e.g. "publication", "news", "company"). */
 	category?: string;
-	/** Retrieval depth; absent keeps Exa's `auto`. `deep-lite` adds synthesis at a lower price than `deep`. */
-	searchType?: ExaSearchType;
-	/** ISO 8601 date or date-time; only results published after it are returned. */
-	publishedAfter?: string;
-	/** ISO 8601 date or date-time; only results published before it are returned. */
-	publishedBefore?: string;
 }
 
 /** Exa's current search types; its legacy `instant`/`fast`/`deep-reasoning` aliases are not offered. */
-export const EXA_SEARCH_TYPES = ["auto", "lite", "deep-lite", "deep"] as const;
+const EXA_SEARCH_TYPES = ["auto", "lite", "deep-lite", "deep"] as const;
 
-export type ExaSearchType = (typeof EXA_SEARCH_TYPES)[number];
+type ExaSearchType = (typeof EXA_SEARCH_TYPES)[number];
 
 type McpParsedResult = { title: string; url: string; content: string; publishedDate?: string; author?: string };
 
@@ -104,6 +99,15 @@ function getApiBaseUrl(): string {
 	});
 }
 
+function getSearchType(): ExaSearchType {
+	const value = loadConfig().exaSearchType;
+	if (value === undefined) return "auto";
+	if (typeof value !== "string" || !(EXA_SEARCH_TYPES as readonly string[]).includes(value)) {
+		throw new Error(`exaSearchType in ${CONFIG_PATH} must be one of ${EXA_SEARCH_TYPES.join(", ")}; got ${JSON.stringify(value)}`);
+	}
+	return value as ExaSearchType;
+}
+
 function exaApiHeaders(apiKey: string): Record<string, string> {
 	return {
 		"x-api-key": apiKey,
@@ -144,63 +148,16 @@ function mapDomainFilter(domainFilter: string[] | undefined): { includeDomains?:
 	};
 }
 
-/**
- * The single floor Exa sees: the absolute date when set, else the recency window's start.
- * assertPublishedWindow rejects a call that sets both, so the absolute date simply wins here.
- */
-function resolvedStartDate(options: ExaSearchOptions): string | null {
-	return options.publishedAfter ?? (options.recencyFilter ? recencyToStartDate(options.recencyFilter) : null);
-}
-
-function exaSearchArgs(query: string, options: ExaSearchOptions): Record<string, unknown> {
-	const startDate = resolvedStartDate(options);
+function exaSearchArgs(query: string, options: ExaSearchOptions, searchType: ExaSearchType): Record<string, unknown> {
+	const startDate = options.recencyFilter ? recencyToStartDate(options.recencyFilter) : null;
 	return {
 		query,
-		type: options.searchType ?? "auto",
+		type: searchType,
 		numResults: options.numResults ?? 5,
 		...mapDomainFilter(options.domainFilter),
 		...(options.category ? { category: options.category } : {}),
 		...(startDate ? { startPublishedDate: startDate } : {}),
-		...(options.publishedBefore ? { endPublishedDate: options.publishedBefore } : {}),
 	};
-}
-
-/**
- * Exa answers a malformed date with a 400, so a typo fails here instead of costing a request.
- * Date.parse alone would also take "12/10/2026", so the ISO shape is checked first. A result is
- * compared against this instant, so a bare date means 00:00Z of that day: an end date without a
- * time therefore excludes that day's own publications unless it carries one.
- */
-const ISO_DATE_SHAPE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})?)?$/;
-
-function assertIsoDate(label: "publishedAfter" | "publishedBefore", value: string | undefined): void {
-	if (!value) return;
-	if (!ISO_DATE_SHAPE.test(value) || Number.isNaN(Date.parse(value))) {
-		throw new Error(`Exa ${label} must be an ISO 8601 date or date-time, got "${value}"`);
-	}
-	// Date.parse rolls an impossible day such as 2026-02-30 into March instead of failing,
-	// so the calendar day is checked against the month's real length (leap years included).
-	const [, year, month, day] = /^(\d{4})-(\d{2})-(\d{2})/.exec(value) as RegExpExecArray;
-	const daysInMonth = new Date(Date.UTC(Number(year), Number(month), 0)).getUTCDate();
-	if (Number(day) > daysInMonth) {
-		throw new Error(`Exa ${label} must be an ISO 8601 date or date-time, got "${value}"`);
-	}
-}
-
-/** Two floors, or an inverted window, are caller mistakes Exa would answer with silence. */
-function assertPublishedWindow(options: ExaSearchOptions): void {
-	if (options.publishedAfter && options.recencyFilter) {
-		throw new Error("Exa publishedAfter sets the same floor as recencyFilter; pass one, not both");
-	}
-	assertIsoDate("publishedAfter", options.publishedAfter);
-	assertIsoDate("publishedBefore", options.publishedBefore);
-	const floor = resolvedStartDate(options);
-	if (floor && options.publishedBefore && Date.parse(floor) > Date.parse(options.publishedBefore)) {
-		if (options.publishedAfter) {
-			throw new Error(`Exa publishedAfter (${options.publishedAfter}) is later than publishedBefore (${options.publishedBefore})`);
-		}
-		throw new Error(`Exa recencyFilter (${options.recencyFilter}) starts later than publishedBefore (${options.publishedBefore})`);
-	}
 }
 
 function normalizeHighlights(value: unknown): string[] {
@@ -505,12 +462,13 @@ function toMcpSearchResponse(text: string, options: ExaSearchOptions): SearchRes
 async function searchWithFilteredExaMcp(
 	query: string,
 	options: ExaSearchOptions,
+	searchType: ExaSearchType,
 	basicArgs: Record<string, unknown>,
 ): Promise<SearchResponse> {
 	let text: string;
 	try {
 		text = await callExaMcp(EXA_MCP_ADVANCED_TOOL, {
-			...exaSearchArgs(query, options),
+			...exaSearchArgs(query, options, searchType),
 			enableHighlights: true,
 			textMaxCharacters: options.includeContent ? 50000 : 3000,
 		}, options.signal);
@@ -524,14 +482,14 @@ async function searchWithFilteredExaMcp(
 	return toMcpSearchResponse(text, options);
 }
 
-async function searchWithExaMcp(query: string, options: ExaSearchOptions = {}): Promise<SearchResponse> {
+async function searchWithExaMcp(query: string, options: ExaSearchOptions, searchType: ExaSearchType): Promise<SearchResponse> {
 	const activityId = activityMonitor.logStart({ type: "api", query });
 	const basicArgs = { query: buildMcpQuery(query, options), numResults: options.numResults ?? 5 };
-	const filtered = !!options.includeContent || !!options.recencyFilter || !!options.domainFilter?.length || !!options.category || options.searchType !== undefined || !!options.publishedAfter || !!options.publishedBefore;
+	const filtered = !!options.includeContent || !!options.recencyFilter || !!options.domainFilter?.length || !!options.category || searchType !== "auto";
 
 	try {
 		const response = filtered
-			? await searchWithFilteredExaMcp(query, options, basicArgs)
+			? await searchWithFilteredExaMcp(query, options, searchType, basicArgs)
 			: toMcpSearchResponse(await callExaMcp(EXA_MCP_BASIC_TOOL, basicArgs, options.signal), options);
 		activityMonitor.logComplete(activityId, 200);
 		return response;
@@ -559,10 +517,10 @@ export function hasExaApiKey(): boolean {
 }
 
 export async function searchWithExa(query: string, options: ExaSearchOptions = {}): Promise<SearchResponse> {
-	assertPublishedWindow(options);
+	const searchType = getSearchType();
 	const apiKey = await getApiKey(options.signal);
 	if (!apiKey) {
-		return searchWithExaMcp(query, options);
+		return searchWithExaMcp(query, options, searchType);
 	}
 	if (options.objective !== undefined && [...options.objective].length > MAX_EXA_OBJECTIVE_LENGTH) {
 		throw new Error(`Exa objective must be ${MAX_EXA_OBJECTIVE_LENGTH} characters or fewer`);
@@ -576,7 +534,7 @@ export async function searchWithExa(query: string, options: ExaSearchOptions = {
 			method: "POST",
 			headers: exaApiHeaders(apiKey),
 			body: JSON.stringify({
-				...exaSearchArgs(query, options),
+				...exaSearchArgs(query, options, searchType),
 				...(options.objective !== undefined ? { objective: options.objective } : {}),
 				contents: options.includeContent
 					? { text: true, highlights: true }

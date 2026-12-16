@@ -10,7 +10,7 @@ import type { BrowserCookieConsent } from "./gemini-web-config.ts";
 import { isPerplexityAvailable, searchWithPerplexity, type SearchResult, type SearchResponse, type SearchOptions } from "./perplexity.ts";
 import { normalizeDomain } from "./domain-filter-normalization.ts";
 import { judgeOffTopic, OFFTOPIC_JUDGE_MODELS, type OffTopicJudgeModel } from "./offtopic-judge.ts";
-import { isExaAvailable, searchWithExa, type ExaSearchType } from "./exa.ts";
+import { isExaAvailable, searchWithExa } from "./exa.ts";
 import { isBraveAvailable, searchWithBrave } from "./brave.ts";
 import {
 	isCurrentModelHostedSearchEligible,
@@ -421,10 +421,6 @@ export interface FullSearchOptions extends SearchOptions {
 	/** Forwarded to providers that understand them (category: Exa; objective: Exa, Parallel); ignored elsewhere. */
 	category?: string;
 	objective?: string;
-	/** Exa only: retrieval depth and a published-date window; other providers ignore them. */
-	searchType?: ExaSearchType;
-	publishedAfter?: string;
-	publishedBefore?: string;
 }
 
 function errorMessage(err: unknown): string {
