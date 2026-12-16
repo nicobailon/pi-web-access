@@ -48,16 +48,18 @@ function addsToolsWithoutCheckpoint(model: ExtensionContext["model"]): boolean {
 	}
 }
 
-// Undefined when the transcript never declared tool changes.
-function transcriptToolNames(messages: SessionContext["messages"]): Set<string> | undefined {
-	let tools: Set<string> | undefined;
+// `declared` is undefined when the transcript never declared tool changes; `mentioned` holds every
+// tool name it ever added or removed.
+function transcriptTools(messages: SessionContext["messages"]): { declared: Set<string> | undefined; mentioned: Set<string> } {
+	let declared: Set<string> | undefined;
+	const mentioned = new Set<string>();
 	for (const message of messages) {
 		if (message.role !== "system" || !("toolsAdded" in message || "toolsRemoved" in message)) continue;
-		tools ??= new Set();
-		for (const tool of message.toolsRemoved ?? []) tools.delete(tool.name);
-		for (const tool of message.toolsAdded ?? []) tools.add(tool.name);
+		declared ??= new Set();
+		for (const tool of message.toolsRemoved ?? []) { declared.delete(tool.name); mentioned.add(tool.name); }
+		for (const tool of message.toolsAdded ?? []) { declared.add(tool.name); mentioned.add(tool.name); }
 	}
-	return tools;
+	return { declared, mentioned };
 }
 
 export function registerWebToolActivation(pi: ExtensionAPI, tools: ReadonlyArray<WebActivationTool>, mode: "auto" | "dynamic"): void {
@@ -125,7 +127,14 @@ export function registerWebToolActivation(pi: ExtensionAPI, tools: ReadonlyArray
 		if (!loaderAvailable()) return false;
 		try {
 			const messages = buildSessionContext(ctx.sessionManager.getBranch()).messages;
-			const declared = transcriptToolNames(messages);
+			const { declared, mentioned } = transcriptTools(messages);
+			if (declared && ![LOADER_NAME, ...names].some(name => mentioned.has(name))) {
+				// The branch recorded its tools before this extension was installed. Pi activates extension
+				// tools a branch never mentioned like newly installed ones (minus `--tools -name`); filtering
+				// by the recorded set would leave the session without web tools or web_enable for good (#755).
+				loaderSelected = pi.getActiveTools().includes(LOADER_NAME);
+				return true;
+			}
 			// "auto" decides only for a session with no messages; recorded sessions keep their tools.
 			const eager = mode === "auto" && !declared && messages.length === 0 && !addsToolsWithoutCheckpoint(ctx.model);
 			// Sessions from before transcript tool declarations keep every web tool; fresh ones start with none.
