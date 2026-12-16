@@ -1746,7 +1746,7 @@ export default function (pi: ExtensionAPI) {
 
 		renderCall(args, theme) {
 			const input = args as { query?: unknown; queries?: unknown };
-			const rawQueryList: unknown[] = Array.isArray(input.queries)
+			const rawQueryList: unknown[] = Array.isArray(input.queries) && input.queries.length > 0
 				? input.queries
 				: (input.query !== undefined ? expandQueryString(input.query) : []);
 			const queryList = normalizeQueryList(rawQueryList);
