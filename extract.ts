@@ -577,13 +577,19 @@ async function extractLocalPDF(
 		if (!pdfConfig.enabled) {
 			return { url, title: "", content: "", error: "PDF extraction is disabled by pdf.enabled", mimeType: "application/pdf" };
 		}
-		if (info.size > pdfConfig.maxSizeMB * 1024 * 1024) {
+		const maxBytes = pdfConfig.maxSizeMB * 1024 * 1024;
+		if (info.size > maxBytes) {
 			return { url, title: "", content: "", error: pdfSizeLimitError(pdfConfig.maxSizeMB).message };
 		}
 		const bytes = await readFile(absolutePath, { signal });
 		if (signal?.aborted) return abortedResult(url);
+		// The file can grow between stat and read.
+		if (bytes.byteLength > maxBytes) {
+			return { url, title: "", content: "", error: pdfSizeLimitError(pdfConfig.maxSizeMB).message };
+		}
 		const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
 		const result = await extractPDFToMarkdown(buffer, pathToFileURL(absolutePath).href, { signal });
+		if (signal?.aborted) return abortedResult(url);
 		return {
 			url,
 			title: result.title,

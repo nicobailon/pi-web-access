@@ -18,6 +18,7 @@ const notesPath = join(root, "notes.txt");
 await writeFile(notesPath, "plain text");
 
 const { default: initializeExtension } = await import("../index.ts");
+const { localFilePath } = await import("../video-extract.ts");
 const tools = [];
 initializeExtension({
 	registerTool(tool) { tools.push(tool); },
@@ -75,4 +76,17 @@ test("local PDFs follow pdf.enabled and pdf.maxSizeMB, and missing or non-PDF fi
 	assert.match(await errorText(join(root, "missing.pdf")), /Local file not found: .*missing\.pdf/);
 	assert.match(await errorText(join(root, "missing.mp4")), /Local file not found: .*missing\.mp4/);
 	assert.match(await errorText(notesPath), /Local files: only PDFs, and videos when video is enabled, can be read/);
+});
+
+test("local inputs include Windows drive-letter and UNC paths and decoded file:// URLs on any OS", () => {
+	for (const path of ["C:\\docs\\report.pdf", "C:/docs/report.pdf", "\\\\server\\share\\report.pdf"]) {
+		assert.equal(localFilePath(path), path);
+	}
+	assert.equal(localFilePath(pathToFileURL(pdfPath).href), pdfPath);
+	assert.equal(localFilePath("https://example.com/report.pdf"), null);
+	assert.equal(localFilePath("report.pdf"), null);
+});
+
+test("a file:// URL with a drive letter becomes a native Windows path", { skip: process.platform !== "win32" }, () => {
+	assert.equal(localFilePath("file:///C:/docs/report.pdf"), "C:\\docs\\report.pdf");
 });

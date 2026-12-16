@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { resolve, extname, basename, join, dirname } from "node:path";
+import { resolve, extname, basename, join, dirname, isAbsolute, win32 } from "node:path";
+import { fileURLToPath } from "node:url";
 import { activityMonitor } from "./activity.ts";
 import { canAttachImages } from "./feature-config.ts";
 import { isGeminiWebAvailable, queryWithCookies, requestBrowserCookieAccess } from "./gemini-web.ts";
@@ -133,14 +134,16 @@ export function isVideoFile(input: string): VideoFileInfo | null {
 }
 
 export function localFilePath(input: string): string | null {
-	const isFilePath = input.startsWith("/") || input.startsWith("./") || input.startsWith("../") || input.startsWith("file://");
-	if (!isFilePath) return null;
-	if (!input.startsWith("file://")) return input;
-	try {
-		return decodeURIComponent(new URL(input).pathname);
-	} catch {
-		return null;
+	if (input.startsWith("file://")) {
+		try {
+			return fileURLToPath(input);
+		} catch {
+			return null;
+		}
 	}
+	// win32.isAbsolute also matches drive-letter and UNC paths, so a Windows path is recognised whatever OS checks it.
+	const isFilePath = isAbsolute(input) || win32.isAbsolute(input) || input.startsWith("./") || input.startsWith("../");
+	return isFilePath ? input : null;
 }
 
 export function resolveFilePath(filePath: string): string | null {
