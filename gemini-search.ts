@@ -880,8 +880,8 @@ async function searchWithConfiguredRouting(
 				break;
 			}
 			const classified = classifyProviderError(provider, err);
-			// A key that can't be resolved leaves the provider as unusable as a missing one, which the availability check above skips.
-			if (classified.kind === "credential" && callerOptions.signal?.aborted !== true) {
+			// A key source that can't produce a key leaves the provider as unusable as a missing key, which the availability check above skips. A key the server rejects stays strict.
+			if (err instanceof CredentialResolutionError && err.category !== "oauth-credential-rejected" && callerOptions.signal?.aborted !== true) {
 				diagnostics.push(`${provider}: unavailable (${errorMessage(err)})`);
 				continue;
 			}
@@ -1031,8 +1031,7 @@ async function searchWithGeminiApi(query: string, options: SearchOptions = {}): 
 		const results = await resolveGroundingChunks(metadata?.groundingChunks, options.signal);
 
 		if (!answer && results.length === 0) {
-			if (options.model !== undefined) throw new Error("Gemini API returned no answer or sources");
-			return null;
+			throw new Error("Gemini API returned no answer or sources");
 		}
 		return { answer, results };
 	} catch (err) {

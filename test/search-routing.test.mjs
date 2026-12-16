@@ -703,6 +703,64 @@ test("configured routing skips a provider whose credential command fails, but a 
 	assert.deepEqual(output.calls, ["https://api.tavily.com/search"]);
 });
 
+test("configured routing stays strict when the server rejects a key, even with key-not-found text", async () => {
+	const home = await createConfig({
+		searchRouting: { providers: ["brave", "tavily"], fallbackOn: ["quota", "transient", "network", "invalid-response"] },
+	});
+	const child = runChild(`
+		const calls = [];
+		globalThis.fetch = async (url) => {
+			const target = String(url);
+			calls.push(target.startsWith("https://api.search.brave.com/") ? "brave" : target);
+			if (target.startsWith("https://api.search.brave.com/")) return new Response("API key not found", { status: 401 });
+			throw new Error("Unexpected fetch: " + target);
+		};
+		const { search } = await import(${JSON.stringify(searchModuleUrl)});
+		try { await search("rejected key route", { provider: "auto" }); console.log(JSON.stringify({ ok: true, calls })); }
+		catch (error) { console.log(JSON.stringify({ ok: false, error: String(error.message), calls })); }
+	`, {
+		PI_CODING_AGENT_DIR: home,
+		BRAVE_API_KEY: "brave-test-key",
+		TAVILY_API_KEY: "tavily-test-key",
+	});
+
+	assert.equal(child.status, 0, child.stderr);
+	const output = JSON.parse(child.stdout.trim());
+	assert.equal(output.ok, false);
+	assert.match(output.error, /API key not found/);
+	assert.deepEqual(output.calls, ["brave"]);
+});
+
+test("configured routing moves on from an empty Gemini API search when browser cookies are off", async () => {
+	const home = await createConfig({
+		searchRouting: { providers: ["gemini", "tavily"], fallbackOn: ["invalid-response"] },
+	});
+	const child = runChild(`
+		const calls = [];
+		globalThis.fetch = async (url) => {
+			const target = String(url);
+			calls.push(target.startsWith("https://generativelanguage.googleapis.com/") ? "gemini" : target);
+			if (target.startsWith("https://generativelanguage.googleapis.com/")) return new Response(JSON.stringify({ candidates: [{ content: { parts: [] } }] }), { status: 200 });
+			if (target === "https://api.tavily.com/search") return new Response(JSON.stringify({ answer: "Tavily fallback answer", results: [] }), { status: 200 });
+			throw new Error("Unexpected fetch: " + target);
+		};
+		const { search } = await import(${JSON.stringify(searchModuleUrl)});
+		const result = await search("empty gemini route", { provider: "auto" });
+		console.log(JSON.stringify({ provider: result.provider, answer: result.answer, calls }));
+	`, {
+		PI_CODING_AGENT_DIR: home,
+		GEMINI_API_KEY: "gemini-test-key",
+		TAVILY_API_KEY: "tavily-test-key",
+	});
+
+	assert.equal(child.status, 0, child.stderr);
+	assert.deepEqual(JSON.parse(child.stdout.trim()), {
+		provider: "tavily",
+		answer: "Tavily fallback answer",
+		calls: ["gemini", "https://api.tavily.com/search"],
+	});
+});
+
 for (const scenario of [
 	{ name: "server_error", fallbackOn: ["transient"], error: { type: "server_error", code: "internal_error", message: "backend exploded" } },
 	{ name: "rate_limit_exceeded", fallbackOn: ["quota"], error: { type: "requests", code: "rate_limit_exceeded", message: "slow down" } },
