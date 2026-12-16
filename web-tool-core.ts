@@ -375,6 +375,16 @@ function initialContentSlice(content: string, maxChars: number): {
 	};
 }
 
+function isEncodedFindArray(value: string): boolean {
+	if (!value.trimStart().startsWith("[")) return false;
+	try {
+		const parsed: unknown = JSON.parse(value);
+		return Array.isArray(parsed) && parsed.every(item => typeof item === "string");
+	} catch {
+		return false;
+	}
+}
+
 function normalizeFindQueries(value: string | string[]): string[] {
 	const queries = (Array.isArray(value) ? value : [value]).map(query => query.trim()).filter(Boolean);
 	if (queries.length === 0) throw new Error("findText must contain at least one non-empty string");
@@ -1370,6 +1380,10 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 				content: [{ type: "text", text: `findMode ${formatInputValue(params.findMode)} requires findText; provide findText or omit findMode.` }],
 				details: { error: "findMode requires findText" },
 			};
+		}
+		if (typeof params.findText === "string" && isEncodedFindArray(params.findText)) {
+			const error = "findText is a JSON-encoded array; pass an array of strings directly. To search for the literal JSON, pass it as the only element of an array.";
+			return { isError: true, content: [{ type: "text", text: error }], details: { error } };
 		}
 		const data = getResult(params.responseId);
 		if (!data) {
