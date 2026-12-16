@@ -133,6 +133,29 @@ test("Gemini Web reports the rejected session when the anonymous retry also fail
 	}
 });
 
+test("Gemini Web keeps a signed-in answer that quotes Gemini's error sentence", async () => {
+	const { queryWithCookies, setGeminiFetchOverrideForTests } = await import(geminiWebUrl);
+	const answer = "When Gemini replies \"I'm having a hard time fulfilling your request\", it usually means the request was blocked.";
+	let posts = 0;
+	setGeminiFetchOverrideForTests(async (url) => {
+		if (String(url) === "https://gemini.google.com/app") {
+			return new Response('"SNlM0e":"test-token"', { status: 200 });
+		}
+		if (String(url).includes("BardFrontendService/StreamGenerate")) {
+			posts++;
+			return new Response(streamGenerateAnswer(answer), { status: 200 });
+		}
+		throw new Error(`Unexpected request: ${url}`);
+	});
+	try {
+		const text = await queryWithCookies("What does that Gemini message mean?", { "__Secure-1PSID": "cookie" }, { model: "gemini-3.1-pro" });
+		assert.equal(text, answer);
+		assert.equal(posts, 1);
+	} finally {
+		setGeminiFetchOverrideForTests(null);
+	}
+});
+
 test("Gemini Web rejects unsupported models instead of falling back to 2.5 Flash", async () => {
 	const { queryWithCookies, setGeminiFetchOverrideForTests } = await import(geminiWebUrl);
 	setGeminiFetchOverrideForTests(async () => {

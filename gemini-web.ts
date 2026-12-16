@@ -216,8 +216,9 @@ interface GeminiWebResult {
 	errorMessage?: string;
 }
 
-// Gemini Web error responses that arrive as a 200 with this boilerplate text
-// instead of an HTTP error or a real answer.
+// Gemini Web error responses that arrive as a 200 opening with this boilerplate
+// text instead of an HTTP error. Matched only at the start, so a real answer
+// that quotes the sentence is not mistaken for an error.
 const GEMINI_WEB_ERROR_BOILERPLATE = [
 	"I seem to be encountering an error",
 	"I'm having a hard time fulfilling your request",
@@ -225,7 +226,8 @@ const GEMINI_WEB_ERROR_BOILERPLATE = [
 ];
 
 function isErrorBoilerplate(text: string): boolean {
-	return !!text && GEMINI_WEB_ERROR_BOILERPLATE.some((pattern) => text.includes(pattern));
+	const reply = text.trimStart();
+	return GEMINI_WEB_ERROR_BOILERPLATE.some((pattern) => reply.startsWith(pattern));
 }
 
 async function runGeminiWebOnce(
