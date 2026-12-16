@@ -913,6 +913,11 @@ export async function extractContent(
 
 		const customConfig = fetchRouting.custom.get(provider);
 		if (customConfig) {
+			// Only http(s) targets passed the SSRF and domain checks above; never hand anything else to a reader.
+			if (!remoteUrl) {
+				customErrors.set(provider, "custom readers only read http and https URLs");
+				continue;
+			}
 			try {
 				const { title, content } = await extractWithCustomProvider(provider, customConfig, url, fetchTimeoutMs, signal);
 				return withDeclaredLinks({ url, title, content, error: null });

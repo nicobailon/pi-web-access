@@ -22,7 +22,7 @@ const reader = (extra = {}) => ({
 
 // Runs extractContent in a child with web-search.json set to `config`. The page itself answers with an
 // empty shell, so the HTTP read fails and routing moves on; `readerReply` is a function body returning the reader's Response.
-async function run(config, readerReply, { abort = false } = {}) {
+async function run(config, readerReply, { abort = false, target = PAGE } = {}) {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-custom-fetch-"));
 	try {
 		await writeFile(join(home, "web-search.json"), JSON.stringify(config));
@@ -38,7 +38,7 @@ async function run(config, readerReply, { abort = false } = {}) {
 				return new Response("", { status: 503 });
 			};
 			const { extractContent } = await import(${extractUrl});
-			const result = await extractContent(${JSON.stringify(PAGE)}, controller.signal, { lookup: async () => [{ address: "93.184.216.34", family: 4 }] });
+			const result = await extractContent(${JSON.stringify(target)}, controller.signal, { lookup: async () => [{ address: "93.184.216.34", family: 4 }] });
 			console.log(JSON.stringify({ calls, result }));
 		`;
 		const child = spawnSync(process.execPath, ["--input-type=module"], { input: script, encoding: "utf8", env: { ...process.env, PI_CODING_AGENT_DIR: home, HOME: home, USERPROFILE: home }, timeout: 20_000 });
@@ -74,6 +74,12 @@ test("with the opt-in, a custom reader gets the page URL and key and its content
 	assert.equal(output.result.content, "# Rendered page");
 	const request = output.calls.find(call => call.url === READER);
 	assert.deepEqual(request, { url: READER, key: "secret-key", body: { urls: [PAGE] } });
+});
+
+test("a custom reader is never sent a non-http(s) target", async () => {
+	const output = await run({ customFetchProviders: { reader: reader() }, fetchRouting: { providers: ["reader"] } }, ok, { target: "ftp://127.0.0.1/private" });
+	assert.deepEqual(output.calls, []);
+	assert.match(output.result.error, /reader fallback failed: custom readers only read http and https URLs/);
 });
 
 test("an error value or missing content moves on to the next reader, and the guidance names each failure", async () => {
