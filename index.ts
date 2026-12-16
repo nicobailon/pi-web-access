@@ -91,6 +91,7 @@ import {
 	markToolError,
 	normalizeProviderInput,
 	normalizeQueryList,
+	noQueryResult,
 	normalizeRecencyFilter,
 	parseConfigRoot,
 	registeredFetchToolNames,
@@ -1439,8 +1440,8 @@ export default function (pi: ExtensionAPI) {
 		promptSnippet:
 			"Web research. Prefer {queries:[...]} with 2-4 varied angles; omit provider unless overriding the default.",
 		parameters: Type.Object({
+			queries: Type.Optional(Type.Array(Type.String(), { description: "Preferred; up to 3 run at once; vary the angle" })),
 			query: Type.Optional(Type.String()),
-			queries: Type.Optional(Type.Array(Type.String(), { description: "Run concurrently (up to three at a time); vary the angle" })),
 			objective: Type.Optional(Type.String({ description: "Goal; Exa API, Parallel" })),
 			numResults: Type.Optional(Type.Integer({ minimum: 1, maximum: 20, description: "Default 5" })),
 			includeContent: Type.Optional(Type.Boolean({ description: "Also fetch full page content" })),
@@ -1485,10 +1486,7 @@ export default function (pi: ExtensionAPI) {
 				const recencyFilter = normalizeRecencyFilter(params.recencyFilter);
 
 				if (queryList.length === 0) {
-					return {
-						content: [{ type: "text", text: "Error: No query provided. Use 'query' or 'queries' parameter." }],
-						details: { error: "No query provided" },
-					};
+					return noQueryResult(params);
 				}
 
 				if (shouldCurate && !ctx) {

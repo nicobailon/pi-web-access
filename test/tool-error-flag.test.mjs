@@ -99,10 +99,10 @@ test("fetch_content flags invalid parameter combinations as error results", asyn
 });
 
 test("web_search flags a missing query as an error result", async () => {
-	const { result } = await runTool("web_search", { workflow: "none" });
+	const { result } = await runTool("web_search", { numResults: 3, proxy: "" });
 	assert.equal(result.isError, true);
 	assert.equal(result.details.error, "No query provided");
-	assert.equal(result.content[0].text, "Error: No query provided. Use 'query' or 'queries' parameter.");
+	assert.equal(result.content[0].text, 'Error: No query provided (received parameters: numResults, proxy). Send queries as an array of non-empty strings, e.g. {"queries":["first angle","second angle"]}.');
 });
 
 test("source_check flags a missing claim as an error result", async () => {

@@ -246,6 +246,16 @@ export function normalizeQueryList(queryList: unknown[]): string[] {
 	return normalized;
 }
 
+// Naming the parameters that arrived lets a model see that its query field was
+// dropped (or sent empty) and switch shape, instead of repeating the same call.
+export function noQueryResult(params: object): WebToolResult {
+	const problem = "query" in params || "queries" in params ? "No usable query" : "No query provided";
+	return {
+		content: [{ type: "text", text: `Error: ${problem} (received parameters: ${describeReceivedParams(params)}). Send queries as an array of non-empty strings, e.g. {"queries":["first angle","second angle"]}.` }],
+		details: { error: "No query provided" },
+	};
+}
+
 // Some local models serialize a multi-query list into the single-string `query`
 // field as a JSON array (query: "[\"a\", \"b\"]") instead of using the
 // `queries` parameter. Forwarding that raw string verbatim makes every backend
@@ -904,10 +914,7 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 			const recencyFilter = normalizeRecencyFilter(params.recencyFilter);
 
 			if (queryList.length === 0) {
-				return {
-					content: [{ type: "text", text: "Error: No query provided. Use 'query' or 'queries' parameter." }],
-					details: { error: "No query provided" },
-				};
+				return noQueryResult(params);
 			}
 
 			let completedSearches = 0;

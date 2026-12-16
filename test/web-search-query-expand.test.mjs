@@ -123,7 +123,7 @@ test("web_search does not reinterpret already-structured queries entries", async
 	assert.deepEqual(queries, ['["AGP version", "Compose BOM"]']);
 });
 
-test("web_search reports the existing no-query error for empty JSON-array strings", async () => {
+test("web_search reports an unusable query for empty JSON-array strings", async () => {
 	const home = await setupHome();
 	for (const query of ["[]", '["   "]']) {
 		const { result, queries } = runWebSearch(home, {
@@ -134,6 +134,6 @@ test("web_search reports the existing no-query error for empty JSON-array string
 		});
 		assert.deepEqual(queries, []);
 		assert.equal(result.details.error, "No query provided");
-		assert.equal(result.content[0].text, "Error: No query provided. Use 'query' or 'queries' parameter.");
+		assert.equal(result.content[0].text, 'Error: No usable query (received parameters: query, provider, workflow, numResults). Send queries as an array of non-empty strings, e.g. {"queries":["first angle","second angle"]}.');
 	}
 });
