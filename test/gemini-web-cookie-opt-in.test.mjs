@@ -156,6 +156,40 @@ test("Gemini Web keeps a signed-in answer that quotes Gemini's error sentence", 
 	}
 });
 
+test("Gemini Web keeps the rejected-session detail when the anonymous retry throws, but not on a caller abort", async () => {
+	const { queryWithCookies, setGeminiFetchOverrideForTests } = await import(geminiWebUrl);
+	const controller = new AbortController();
+	let abortOnRetry = false;
+	setGeminiFetchOverrideForTests(async (url, init = {}) => {
+		if (String(url) === "https://gemini.google.com/app") {
+			return new Response('"SNlM0e":"test-token"', { status: 200 });
+		}
+		if (String(url).includes("BardFrontendService/StreamGenerate")) {
+			if (new URLSearchParams(String(init.body)).get("at")) return new Response("unauthorized", { status: 401 });
+			if (abortOnRetry) {
+				controller.abort();
+				throw init.signal.reason;
+			}
+			throw new TypeError("fetch failed");
+		}
+		throw new Error(`Unexpected request: ${url}`);
+	});
+	try {
+		await assert.rejects(
+			queryWithCookies("search", { "__Secure-1PSID": "cookie" }, { model: "gemini-3.1-pro" }),
+			(err) => err.name === "TypeError"
+				&& err.message === "fetch failed (the signed-in request was rejected first: Gemini request failed: 401)",
+		);
+		abortOnRetry = true;
+		await assert.rejects(
+			queryWithCookies("search", { "__Secure-1PSID": "cookie" }, { model: "gemini-3.1-pro", signal: controller.signal }),
+			(err) => err.name === "AbortError" && !err.message.includes("signed-in"),
+		);
+	} finally {
+		setGeminiFetchOverrideForTests(null);
+	}
+});
+
 test("Gemini Web rejects unsupported models instead of falling back to 2.5 Flash", async () => {
 	const { queryWithCookies, setGeminiFetchOverrideForTests } = await import(geminiWebUrl);
 	setGeminiFetchOverrideForTests(async () => {

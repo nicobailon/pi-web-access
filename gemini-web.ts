@@ -293,10 +293,21 @@ async function runGeminiWebOnce(
 		signedInFailure = signedIn.errorMessage;
 	}
 
-	const anonymous = await send(undefined);
-	if (anonymous.errorMessage) {
-		anonymous.errorMessage = `${anonymous.errorMessage} (the signed-in request was rejected first: ${signedInFailure})`;
+	const rejectedFirst = ` (the signed-in request was rejected first: ${signedInFailure})`;
+	let anonymous: GeminiWebResult;
+	try {
+		anonymous = await send(undefined);
+	} catch (err) {
+		// A caller abort surfaces unchanged. Other failures keep their type, name
+		// and message start (abort and timeout checks read those) and gain the
+		// signed-in detail.
+		if (signal?.aborted || !(err instanceof Error || err instanceof DOMException)) throw err;
+		if (err instanceof DOMException) throw new DOMException(err.message + rejectedFirst, err.name);
+		const wrapped = new Error(err.message + rejectedFirst, { cause: err });
+		wrapped.name = err.name;
+		throw wrapped;
 	}
+	if (anonymous.errorMessage) anonymous.errorMessage += rejectedFirst;
 	return anonymous;
 }
 
