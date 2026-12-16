@@ -76,8 +76,9 @@ function loadConfig(): WebSearchConfig {
  * xAI backend picks up a pi sign-in. The pi key is used only when both pi and
  * this provider talk to api.deepseek.com: a `deepseekBaseUrl` proxy keeps its
  * own key, and a key pi sends to another endpoint belongs to that endpoint.
- * Pi also resolves DEEPSEEK_API_KEY itself; that is not a sign-in, so it falls
- * through to resolveCredential, where an explicit `deepseekApiKey` source wins.
+ * Pi also resolves DEEPSEEK_API_KEY itself (reported with that env var name as
+ * `source`, a /login key as "stored credential"); that is not a sign-in, so it
+ * falls through to resolveCredential, where an explicit `deepseekApiKey` wins.
  */
 async function resolvePiApiKey(registry: PiProviderRegistry | undefined): Promise<string | undefined> {
 	if (!registry || typeof registry.getProviderAuth !== "function") return undefined;
@@ -85,7 +86,7 @@ async function resolvePiApiKey(registry: PiProviderRegistry | undefined): Promis
 		if (new URL(resolveProviderApiUrl("deepseek", DEEPSEEK_SEARCH_URL, loadConfig().deepseekBaseUrl)).origin !== DEEPSEEK_ORIGIN) return undefined;
 		if (registry.getAll().some(model => model.provider === "deepseek" && model.baseUrl && new URL(model.baseUrl).origin !== DEEPSEEK_ORIGIN)) return undefined;
 		const resolved = await registry.getProviderAuth("deepseek");
-		if (resolved?.source === "DEEPSEEK_API_KEY" || resolved?.auth?.apiKey === process.env.DEEPSEEK_API_KEY) return undefined;
+		if (resolved?.source === "DEEPSEEK_API_KEY") return undefined;
 		const auth = resolved?.auth;
 		if (auth?.baseUrl && new URL(auth.baseUrl).origin !== DEEPSEEK_ORIGIN) return undefined;
 		return auth?.apiKey || undefined;

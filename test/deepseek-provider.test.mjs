@@ -402,15 +402,17 @@ test("DeepSeek keeps its config and environment order when the registry is absen
 		assert.equal(output.throwAvail, true);
 	});
 	// Pi resolves DEEPSEEK_API_KEY as provider auth without a sign-in; an explicit config source must still win.
+	// A /login key that happens to equal the env var is still a sign-in and wins.
 	await withHome({ deepseekApiKey: "$DS_SEARCH_KEY" }, (home) => {
 		const output = runChild(`
 			const seen = [];
 			globalThis.fetch = async (_url, init) => { seen.push(init.headers.Authorization); return new Response(${JSON.stringify(page([]))}); };
 			const { searchWithDeepSeek } = await import(${JSON.stringify(deepseekModuleUrl)});
 			await searchWithDeepSeek("q", {}, { getAll: () => [], getProviderAuth: async () => ({ auth: { apiKey: "env-key" }, source: "DEEPSEEK_API_KEY" }) });
+			await searchWithDeepSeek("q", {}, { getAll: () => [], getProviderAuth: async () => ({ auth: { apiKey: "env-key" }, source: "stored credential" }) });
 			console.log(JSON.stringify({ seen }));
 		`, { PI_CODING_AGENT_DIR: home, DS_SEARCH_KEY: "cfg-key", DEEPSEEK_API_KEY: "env-key" });
-		assert.deepEqual(output.seen, ["Bearer cfg-key"]);
+		assert.deepEqual(output.seen, ["Bearer cfg-key", "Bearer env-key"]);
 	});
 	await withHome({}, (home) => {
 		const output = runChild(`
