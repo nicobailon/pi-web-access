@@ -120,7 +120,7 @@ export function registerWebToolActivation(pi: ExtensionAPI, tools: ReadonlyArray
 	}
 
 	let warned = false;
-	// A resumed transcript that declared its tools without the loader keeps that set; adding the
+	// A resumed transcript that recorded web tools without the loader keeps that set; adding the
 	// loader there would record a mid-conversation tool change the user never asked for (#462).
 	let loaderSelected = true;
 	function selectFromSession(ctx: ExtensionContext): boolean {
