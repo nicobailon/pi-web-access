@@ -564,21 +564,18 @@ async function extractLocalPDF(
 	signal: AbortSignal | undefined,
 	options: ExtractOptions | undefined,
 ): Promise<ExtractedContent> {
-	if (extname(filePath).toLowerCase() !== ".pdf") {
-		return { url, title: "", content: "", error: "Local files: only PDFs, and videos when video is enabled, can be read" };
-	}
 	try {
-		const pdfConfig = loadPDFConfig();
-		if (!pdfConfig.enabled) {
-			return { url, title: "", content: "", error: "PDF extraction is disabled by pdf.enabled", mimeType: "application/pdf" };
-		}
-		if (options?.mode === "raw") {
-			return { url, title: "", content: "", error: "Unsupported content type in raw mode: application/pdf; retry without mode for Markdown, or with mode \"answer\" and a prompt", mimeType: "application/pdf" };
-		}
 		const absolutePath = resolveFilePath(filePath);
 		const info = absolutePath ? await stat(absolutePath) : null;
 		if (!absolutePath || !info?.isFile()) {
 			return { url, title: "", content: "", error: `Local file not found: ${filePath}` };
+		}
+		if (extname(filePath).toLowerCase() !== ".pdf") {
+			return { url, title: "", content: "", error: "Local files: only PDFs, and videos when video is enabled, can be read" };
+		}
+		const pdfConfig = loadPDFConfig();
+		if (!pdfConfig.enabled) {
+			return { url, title: "", content: "", error: "PDF extraction is disabled by pdf.enabled", mimeType: "application/pdf" };
 		}
 		if (info.size > pdfConfig.maxSizeMB * 1024 * 1024) {
 			return { url, title: "", content: "", error: pdfSizeLimitError(pdfConfig.maxSizeMB).message };

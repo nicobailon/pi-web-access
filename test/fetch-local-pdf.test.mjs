@@ -73,5 +73,6 @@ test("local PDFs follow pdf.enabled and pdf.maxSizeMB, and missing or non-PDF fi
 
 	await writeConfig();
 	assert.match(await errorText(join(root, "missing.pdf")), /Local file not found: .*missing\.pdf/);
+	assert.match(await errorText(join(root, "missing.mp4")), /Local file not found: .*missing\.mp4/);
 	assert.match(await errorText(notesPath), /Local files: only PDFs, and videos when video is enabled, can be read/);
 });
