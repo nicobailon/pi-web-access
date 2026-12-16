@@ -27,7 +27,8 @@ import { isVideoFile, extractVideo, extractVideoFrame, getLocalVideoDuration } f
 import { appendDeclaredWebLinks, discoverDeclaredWebLinks, type DeclaredWebLink } from "./declared-web-links.ts";
 import { fetchRemoteUrl, loadConfiguredFetchContentUserAgent, loadFetchContentCurl, loadFetchContentDomainPolicy, loadFetchContentRedirectPolicy, loadFetchContentUserAgent, loadSsrfConfig, trustedEnvProxyFor, validateRemoteUrl, type DomainPolicy, type Lookup, type RedirectPolicy, type SsrfConfig } from "./ssrf-protection.ts";
 import { createCurlFetch, formatSeconds, getWebSearchConfigPath, type ProxiedRequestInit } from "./utils.ts";
-import { FETCH_PROVIDER_KINDS, getRetrievalOnlyPolicy, retrievalOnlyExhaustedError } from "./retrieval-only.ts";
+import { getRetrievalOnlyPolicy, isModelFetchProvider, retrievalOnlyExhaustedError } from "./retrieval-only.ts";
+import { extractWithCustomProvider, parseCustomFetchProviders, type CustomFetchProviderConfig } from "./custom-fetch.ts";
 import { isImageEnabled } from "./feature-config.ts";
 import { assertAuthFetchUrl, authFetchRedirectGuard, type AuthFetchProfile } from "./auth-fetch.ts";
 import { getBrowserCookiesForHosts, getLastBrowserCookieDiagnostic } from "./chrome-cookies.ts";
@@ -76,9 +77,11 @@ const SUPPORTED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", 
 export const FETCH_PROVIDERS = ["http", "firecrawl", "crawl4ai", "jina", "tinyfish", "querit", "kagi", "ollama", "parallel", "parallel-mcp", "brightdata", "gemini", "deepseek", "exa", "tabstack"] as const;
 const REMOVED_FETCH_PROVIDERS = ["search1api", "specstream"];
 export type FetchProvider = typeof FETCH_PROVIDERS[number];
-type FetchRouting = { providers: FetchProvider[]; allowRemoteHostedProviders: boolean };
+// `providers` holds built-in names and names defined under customFetchProviders.
+type FetchRouting = { providers: string[]; allowRemoteHostedProviders: boolean; custom: Map<string, CustomFetchProviderConfig> };
 const DEFAULT_FETCH_PROVIDER_ORDER: FetchProvider[] = ["http", "firecrawl", "crawl4ai", "jina", "tinyfish", "querit", "kagi", "ollama", "parallel", "brightdata", "gemini"];
-const REMOTE_HOSTED_FETCH_PROVIDERS = new Set<FetchProvider>(["jina", "tinyfish", "querit", "kagi", "ollama", "parallel", "parallel-mcp", "brightdata", "gemini", "deepseek", "exa", "tabstack"]);
+// Custom readers fetch the target themselves, so they count as remote hosted wherever they run.
+const REMOTE_HOSTED_FETCH_PROVIDERS = new Set<string>(["jina", "tinyfish", "querit", "kagi", "ollama", "parallel", "parallel-mcp", "brightdata", "gemini", "deepseek", "exa", "tabstack"]);
 
 function isDefuddleConsoleError(args: Parameters<typeof console.error>): boolean {
 	const prefix = args[0];
@@ -233,7 +236,7 @@ async function fetchAuthenticatedRemoteUrl(
 
 function loadFetchRouting(): FetchRouting {
 	if (!existsSync(WEB_SEARCH_CONFIG_PATH)) {
-		return { providers: DEFAULT_FETCH_PROVIDER_ORDER, allowRemoteHostedProviders: false };
+		return { providers: DEFAULT_FETCH_PROVIDER_ORDER, allowRemoteHostedProviders: false, custom: new Map() };
 	}
 
 	let raw: Record<string, unknown>;
@@ -248,8 +251,9 @@ function loadFetchRouting(): FetchRouting {
 		throw new Error(`Failed to parse ${WEB_SEARCH_CONFIG_PATH}: ${message}`);
 	}
 
+	const custom = parseCustomFetchProviders(raw.customFetchProviders, [...FETCH_PROVIDERS, ...REMOVED_FETCH_PROVIDERS], WEB_SEARCH_CONFIG_PATH);
 	if (!Object.hasOwn(raw, "fetchRouting")) {
-		return { providers: DEFAULT_FETCH_PROVIDER_ORDER, allowRemoteHostedProviders: false };
+		return { providers: DEFAULT_FETCH_PROVIDER_ORDER, allowRemoteHostedProviders: false, custom };
 	}
 	const routing = raw.fetchRouting;
 	if (!routing || typeof routing !== "object" || Array.isArray(routing)) {
@@ -258,7 +262,7 @@ function loadFetchRouting(): FetchRouting {
 
 	const routingConfig = routing as Record<string, unknown>;
 	const providersValue = routingConfig.providers;
-	let providers = DEFAULT_FETCH_PROVIDER_ORDER;
+	let providers: string[] = DEFAULT_FETCH_PROVIDER_ORDER;
 	if (providersValue !== undefined) {
 		if (!Array.isArray(providersValue) || providersValue.length === 0) {
 			throw new Error(`fetchRouting.providers in ${WEB_SEARCH_CONFIG_PATH} must be a non-empty array`);
@@ -270,13 +274,13 @@ function loadFetchRouting(): FetchRouting {
 			if (REMOVED_FETCH_PROVIDERS.includes(normalized)) {
 				throw new Error(`fetchRouting.providers in ${WEB_SEARCH_CONFIG_PATH} lists ${normalized}, which was removed as a fetch provider; remove it from fetchRouting.providers`);
 			}
-			if (!FETCH_PROVIDERS.includes(normalized as FetchProvider)) {
+			if (!FETCH_PROVIDERS.includes(normalized as FetchProvider) && !custom.has(normalized)) {
 				throw new Error(`fetchRouting.providers in ${WEB_SEARCH_CONFIG_PATH} contains an invalid provider: ${String(provider)}`);
 			}
-			if (providers.includes(normalized as FetchProvider)) {
+			if (providers.includes(normalized)) {
 				throw new Error(`fetchRouting.providers in ${WEB_SEARCH_CONFIG_PATH} must not contain duplicates: ${normalized}`);
 			}
-			providers.push(normalized as FetchProvider);
+			providers.push(normalized);
 		}
 	}
 
@@ -285,7 +289,7 @@ function loadFetchRouting(): FetchRouting {
 		throw new Error(`fetchRouting.allowRemoteHostedProviders in ${WEB_SEARCH_CONFIG_PATH} must be a boolean`);
 	}
 
-	return { providers, allowRemoteHostedProviders: allowRemoteHostedProvidersValue === true };
+	return { providers, allowRemoteHostedProviders: allowRemoteHostedProvidersValue === true, custom };
 }
 
 /** Names of the search/fetch tools the caller has actually registered, so
@@ -319,7 +323,7 @@ function notFoundGuidance(result: ExtractedContent, toolNames?: RegisteredToolNa
 /** Fallback-list hint for the keyless Jina Reader. Returns null when Jina
  * already ran for this fetch, and otherwise names only the config change still
  * missing, so users keep their existing or default provider order. */
-function jinaReaderGuidance(routing: FetchRouting, providerOrder: FetchProvider[], needsRemoteOptIn: boolean): string | null {
+function jinaReaderGuidance(routing: FetchRouting, providerOrder: string[], needsRemoteOptIn: boolean): string | null {
 	if (providerOrder.includes("jina")) return null;
 	const privacy = "target URLs are fetched through Jina's infrastructure";
 	const optInCaveat = "this also allows the other hosted providers in your fetch provider order";
@@ -834,7 +838,7 @@ export async function extractContent(
 		fetchRouting = loadFetchRouting();
 		if (getRetrievalOnlyPolicy().enabled) {
 			// Model providers leave the order even when listed or forced; a list of only those chose the source and is refused.
-			const providers = fetchRouting.providers.filter(provider => FETCH_PROVIDER_KINDS[provider] !== "model");
+			const providers = fetchRouting.providers.filter(provider => !isModelFetchProvider(provider));
 			if (providers.length === 0) throw retrievalOnlyExhaustedError("fetch provider", fetchRouting.providers);
 			fetchRouting = { ...fetchRouting, providers };
 		}
@@ -844,10 +848,10 @@ export async function extractContent(
 	if (redirectPolicy && !fetchRouting.providers.includes("http")) {
 		return redirectPolicyRouteRefusal(url, fetchRouting.providers[0]!);
 	}
-	const providerOrder: FetchProvider[] = redirectPolicy
+	const providerOrder: string[] = redirectPolicy
 		? ["http"]
 		: remoteUrl && !fetchRouting.allowRemoteHostedProviders
-			? fetchRouting.providers.filter(provider => !REMOTE_HOSTED_FETCH_PROVIDERS.has(provider))
+			? fetchRouting.providers.filter(provider => !REMOTE_HOSTED_FETCH_PROVIDERS.has(provider) && !fetchRouting.custom.has(provider))
 			: fetchRouting.providers;
 	if (providerOrder.length === 0) {
 		return {
@@ -891,6 +895,7 @@ export async function extractContent(
 	let brightdataError: string | null = null;
 	let deepseekError: string | null = null;
 	let exaError: string | null = null;
+	const customErrors = new Map<string, string>();
 
 	if (remoteUrl && providerOrder[0] !== "http") {
 		const httpGateResult = await runHttpProvider();
@@ -903,6 +908,18 @@ export async function extractContent(
 		if (provider === "http") {
 			const result = await runHttpProvider();
 			if (result) return result;
+			continue;
+		}
+
+		const customConfig = fetchRouting.custom.get(provider);
+		if (customConfig) {
+			try {
+				const { title, content } = await extractWithCustomProvider(provider, customConfig, url, fetchTimeoutMs, signal);
+				return withDeclaredLinks({ url, title, content, error: null });
+			} catch (err) {
+				if (signal?.aborted) return abortedResult(url);
+				customErrors.set(provider, errorMessage(err));
+			}
 			continue;
 		}
 
@@ -1153,6 +1170,7 @@ export async function extractContent(
 		...(deepseekError ? [`DeepSeek fallback failed: ${deepseekError}`] : []),
 		...(exaError ? [`Exa fallback failed: ${exaError}`] : []),
 		...(tabstackError ? [`Tabstack fallback failed: ${tabstackError}`] : []),
+		...[...customErrors].map(([name, message]) => `${name} fallback failed: ${message}`),
 		"",
 		"Fallback options:",
 		...(jinaHint ? [jinaHint] : []),

@@ -105,12 +105,14 @@ function fillBody(value: unknown, placeholders: CustomProviderPlaceholders): unk
 	return value;
 }
 
+/** Reads a dot path such as "results.0.content"; a number segment indexes an array. */
 export function readPath(value: unknown, path: string): unknown {
 	if (path === "") return value;
 	let current = value;
 	for (const key of path.split(".")) {
-		if (!isRecord(current)) return undefined;
-		current = current[key];
+		if (Array.isArray(current) && /^\d+$/.test(key)) current = current[Number(key)];
+		else if (isRecord(current)) current = current[key];
+		else return undefined;
 	}
 	return current;
 }

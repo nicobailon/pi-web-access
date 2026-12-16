@@ -47,6 +47,11 @@ export function isModelSearchProvider(provider: string): boolean {
 	return (SEARCH_PROVIDER_KINDS as Record<string, RouteKind>)[provider] === "model";
 }
 
+/** Custom readers from customFetchProviders count as retrieval, like custom search providers. */
+export function isModelFetchProvider(provider: string): boolean {
+	return (FETCH_PROVIDER_KINDS as Record<string, RouteKind>)[provider] === "model";
+}
+
 function environmentEnabled(): boolean {
 	const raw = process.env[RETRIEVAL_ONLY_ENV];
 	if (raw === undefined) return false;
