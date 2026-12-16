@@ -80,7 +80,6 @@ export type FetchProvider = typeof FETCH_PROVIDERS[number];
 // `providers` holds built-in names and names defined under customFetchProviders.
 type FetchRouting = { providers: string[]; allowRemoteHostedProviders: boolean; custom: Map<string, CustomFetchProviderConfig> };
 const DEFAULT_FETCH_PROVIDER_ORDER: FetchProvider[] = ["http", "firecrawl", "crawl4ai", "jina", "tinyfish", "querit", "kagi", "ollama", "parallel", "brightdata", "gemini"];
-// Custom readers fetch the target themselves, so they count as remote hosted wherever they run.
 const REMOTE_HOSTED_FETCH_PROVIDERS = new Set<string>(["jina", "tinyfish", "querit", "kagi", "ollama", "parallel", "parallel-mcp", "brightdata", "gemini", "deepseek", "exa", "tabstack"]);
 
 function isDefuddleConsoleError(args: Parameters<typeof console.error>): boolean {
@@ -851,6 +850,7 @@ export async function extractContent(
 	const providerOrder: string[] = redirectPolicy
 		? ["http"]
 		: remoteUrl && !fetchRouting.allowRemoteHostedProviders
+			// Custom readers fetch the target themselves, so they count as remote hosted wherever they run.
 			? fetchRouting.providers.filter(provider => !REMOTE_HOSTED_FETCH_PROVIDERS.has(provider) && !fetchRouting.custom.has(provider))
 			: fetchRouting.providers;
 	if (providerOrder.length === 0) {

@@ -1,10 +1,10 @@
-import { hasCredentialSource, resolveCredential } from "./credential-source.ts";
+import { hasCredentialSource } from "./credential-source.ts";
 import {
-	checkCustomProviderName,
-	errorMessage,
 	optionalString,
+	parseCustomProviders,
 	parseCustomProviderRequest,
 	readPath,
+	resolveCustomProviderKey,
 	sendCustomProviderRequest,
 	type CustomProviderRequestConfig,
 } from "./custom-provider-request.ts";
@@ -40,19 +40,7 @@ function parseEntry(value: unknown, label: string): CustomSearchProviderConfig {
 
 /** Validates `customSearchProviders`; `reserved` holds names a custom provider may not take. */
 export function parseCustomSearchProviders(value: unknown, reserved: readonly string[], configPath: string): Map<string, CustomSearchProviderConfig> {
-	const providers = new Map<string, CustomSearchProviderConfig>();
-	if (value === undefined) return providers;
-	if (!isRecord(value)) throw new Error(`customSearchProviders in ${configPath} must be an object`);
-	for (const [name, entry] of Object.entries(value)) {
-		checkCustomProviderName(name, ["auto", "all", ...reserved], `customSearchProviders.${name} in ${configPath}`);
-		try {
-			providers.set(name, parseEntry(entry, `customSearchProviders.${name}`));
-		} catch (err) {
-			const message = errorMessage(err);
-			throw new Error(message.includes(configPath) ? message : `${message} (in ${configPath})`);
-		}
-	}
-	return providers;
+	return parseCustomProviders("customSearchProviders", value, ["auto", "all", ...reserved], configPath, parseEntry);
 }
 
 export function isCustomSearchProviderAvailable(name: string, config: CustomSearchProviderConfig): boolean {
@@ -66,10 +54,7 @@ export async function searchWithCustomProvider(
 	query: string,
 	options: SearchOptions = {},
 ): Promise<SearchResponse> {
-	const apiKey = config.apiKey === undefined
-		? null
-		: await resolveCredential({ provider: name, configuredValue: config.apiKey, signal: options.signal });
-	if (config.apiKey !== undefined && !apiKey) throw new Error(`${name} API key not found: set apiKey in customSearchProviders.${name}`);
+	const apiKey = await resolveCustomProviderKey(name, "customSearchProviders", config, options.signal);
 	const numResults = normalizeSearchResultCount(options.numResults);
 	// Domain filters run on the returned URLs, so ask for a few extra results.
 	const count = options.domainFilter?.length ? Math.min(20, numResults + 5) : numResults;

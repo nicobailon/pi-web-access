@@ -1,5 +1,5 @@
 import { activityMonitor, type ActivityEntry } from "./activity.ts";
-import { redactCredential } from "./credential-source.ts";
+import { redactCredential, resolveCredential } from "./credential-source.ts";
 import { fetchWithCredentialRedirects, isRecord, resolveApiBaseUrl } from "./utils.ts";
 
 /** The request half of a config-defined provider: where to send it and where the API key goes. */
@@ -21,14 +21,41 @@ export type CustomProviderPlaceholders = Record<string, string | number>;
 const NAME_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 const REQUEST_KEYS = ["url", "method", "apiKey", "apiKeyHeader", "apiKeyPrefix", "apiKeyQuery", "headers", "query", "body"];
 
-export function errorMessage(err: unknown): string {
+function errorMessage(err: unknown): string {
 	return err instanceof Error ? err.message : String(err);
 }
 
-/** Throws when `name` isn't a valid custom provider name or is one of `reserved`. */
-export function checkCustomProviderName(name: string, reserved: readonly string[], label: string): void {
-	if (!NAME_PATTERN.test(name)) throw new Error(`${label}: a provider name may contain only lowercase letters, digits, and "-"`);
-	if (reserved.includes(name)) throw new Error(`${label}: "${name}" is already a built-in provider name`);
+/** Validates a `customSearchProviders`/`customFetchProviders` section; `reserved` holds names a custom provider may not take. */
+export function parseCustomProviders<T>(
+	section: string,
+	value: unknown,
+	reserved: readonly string[],
+	configPath: string,
+	parseEntry: (entry: unknown, label: string) => T,
+): Map<string, T> {
+	const providers = new Map<string, T>();
+	if (value === undefined) return providers;
+	if (!isRecord(value)) throw new Error(`${section} in ${configPath} must be an object`);
+	for (const [name, entry] of Object.entries(value)) {
+		const label = `${section}.${name} in ${configPath}`;
+		if (!NAME_PATTERN.test(name)) throw new Error(`${label}: a provider name may contain only lowercase letters, digits, and "-"`);
+		if (reserved.includes(name)) throw new Error(`${label}: "${name}" is already a built-in provider name`);
+		try {
+			providers.set(name, parseEntry(entry, `${section}.${name}`));
+		} catch (err) {
+			const message = errorMessage(err);
+			throw new Error(message.includes(configPath) ? message : `${message} (in ${configPath})`);
+		}
+	}
+	return providers;
+}
+
+/** The provider's key, or null when it takes none; a configured key that can't be found throws. */
+export async function resolveCustomProviderKey(name: string, section: string, config: { apiKey?: string }, signal?: AbortSignal): Promise<string | null> {
+	if (config.apiKey === undefined) return null;
+	const apiKey = await resolveCredential({ provider: name, configuredValue: config.apiKey, signal });
+	if (!apiKey) throw new Error(`${name} API key not found: set apiKey in ${section}.${name}`);
+	return apiKey;
 }
 
 export function optionalString(entry: Record<string, unknown>, key: string, label: string): string | undefined {

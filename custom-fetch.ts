@@ -1,14 +1,13 @@
-import { redactCredential, resolveCredential } from "./credential-source.ts";
+import { redactCredential } from "./credential-source.ts";
 import {
-	checkCustomProviderName,
-	errorMessage,
 	optionalString,
+	parseCustomProviders,
 	parseCustomProviderRequest,
 	readPath,
+	resolveCustomProviderKey,
 	sendCustomProviderRequest,
 	type CustomProviderRequestConfig,
 } from "./custom-provider-request.ts";
-import { isRecord } from "./utils.ts";
 
 export interface CustomFetchProviderConfig extends CustomProviderRequestConfig {
 	content: string;
@@ -30,19 +29,7 @@ function parseEntry(value: unknown, label: string): CustomFetchProviderConfig {
 
 /** Validates `customFetchProviders`; `reserved` holds names a custom reader may not take. */
 export function parseCustomFetchProviders(value: unknown, reserved: readonly string[], configPath: string): Map<string, CustomFetchProviderConfig> {
-	const providers = new Map<string, CustomFetchProviderConfig>();
-	if (value === undefined) return providers;
-	if (!isRecord(value)) throw new Error(`customFetchProviders in ${configPath} must be an object`);
-	for (const [name, entry] of Object.entries(value)) {
-		checkCustomProviderName(name, reserved, `customFetchProviders.${name} in ${configPath}`);
-		try {
-			providers.set(name, parseEntry(entry, `customFetchProviders.${name}`));
-		} catch (err) {
-			const message = errorMessage(err);
-			throw new Error(message.includes(configPath) ? message : `${message} (in ${configPath})`);
-		}
-	}
-	return providers;
+	return parseCustomProviders("customFetchProviders", value, reserved, configPath, parseEntry);
 }
 
 /** Reads `url` through a custom reader; throws when the reply has an error value or no content, so routing moves on. */
@@ -53,10 +40,7 @@ export async function extractWithCustomProvider(
 	timeoutMs: number,
 	signal?: AbortSignal,
 ): Promise<{ title: string; content: string }> {
-	const apiKey = config.apiKey === undefined
-		? null
-		: await resolveCredential({ provider: name, configuredValue: config.apiKey, signal });
-	if (config.apiKey !== undefined && !apiKey) throw new Error(`${name} API key not found: set apiKey in customFetchProviders.${name}`);
+	const apiKey = await resolveCustomProviderKey(name, "customFetchProviders", config, signal);
 	const data = await sendCustomProviderRequest(name, config, {
 		placeholders: { url },
 		apiKey,
