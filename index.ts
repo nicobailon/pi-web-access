@@ -1214,6 +1214,7 @@ export default function (pi: ExtensionAPI) {
 							curated: true,
 							curatedFrom: pc.searchResults.size,
 							proxy: pc.proxy,
+							modelRegistry: ctx.modelRegistry,
 						};
 						if (!payload.rawResults) {
 							const resolvedSummary = resolveSummaryForSubmit(payload, pc.searchResults);
@@ -1243,6 +1244,7 @@ export default function (pi: ExtensionAPI) {
 								approvedSummary: resolvedSummary.approvedSummary,
 								summaryMeta: resolvedSummary.summaryMeta,
 								proxy: pc.proxy,
+								modelRegistry: ctx.modelRegistry,
 							}));
 						} else {
 							const conn = activeCurators.get(callId)?.getConnectionState();

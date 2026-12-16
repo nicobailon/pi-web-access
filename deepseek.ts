@@ -32,7 +32,9 @@ interface WebSearchConfig {
 }
 
 /** The slice of pi's model registry this provider needs. */
-export type PiProviderRegistry = Pick<ModelRegistry, "getProviderAuth">;
+export type PiProviderRegistry = Pick<ModelRegistry, "getProviderAuth" | "getAll">;
+
+const DEEPSEEK_ORIGIN = new URL(DEEPSEEK_SEARCH_URL).origin;
 
 interface DeepSeekResult {
 	title?: unknown;
@@ -72,14 +74,18 @@ function loadConfig(): WebSearchConfig {
 /**
  * Resolve auth from pi's model registry first, so a DeepSeek sign-in pays for
  * its own searches and no api key has to be configured at all. Mirrors how the
- * xAI and Kimi backends pick up a pi sign-in.
+ * xAI backend picks up a pi sign-in. The pi key is used only when both pi and
+ * this provider talk to api.deepseek.com: a `deepseekBaseUrl` proxy keeps its
+ * own key, and a key pi sends to another endpoint belongs to that endpoint.
  */
 async function resolvePiApiKey(registry: PiProviderRegistry | undefined): Promise<string | undefined> {
 	if (!registry || typeof registry.getProviderAuth !== "function") return undefined;
 	try {
-		const resolved = await registry.getProviderAuth("deepseek");
-		const apiKey = resolved?.auth?.apiKey;
-		return typeof apiKey === "string" && apiKey.length > 0 ? apiKey : undefined;
+		if (new URL(resolveProviderApiUrl("deepseek", DEEPSEEK_SEARCH_URL, loadConfig().deepseekBaseUrl)).origin !== DEEPSEEK_ORIGIN) return undefined;
+		if (registry.getAll().some(model => model.provider === "deepseek" && model.baseUrl && new URL(model.baseUrl).origin !== DEEPSEEK_ORIGIN)) return undefined;
+		const auth = (await registry.getProviderAuth("deepseek"))?.auth;
+		if (auth?.baseUrl && new URL(auth.baseUrl).origin !== DEEPSEEK_ORIGIN) return undefined;
+		return auth?.apiKey || undefined;
 	} catch {
 		return undefined;
 	}
@@ -95,7 +101,7 @@ async function requireApiKey(registry: PiProviderRegistry | undefined, signal?: 
 	if (!apiKey) {
 		throw new Error(
 			"DeepSeek API key not found. Either:\n" +
-			"  1. Sign in with /login deepseek, or select a DeepSeek model from pi's deepseek provider\n" +
+			"  1. Sign in with /login deepseek (not used when deepseekBaseUrl points elsewhere)\n" +
 			`  2. Create ${CONFIG_PATH} with { "deepseekApiKey": "your-key" }\n` +
 			"  3. Set DEEPSEEK_API_KEY environment variable\n" +
 			"Get a key at https://platform.deepseek.com/api_keys",
