@@ -104,17 +104,8 @@ export function isVideoFile(input: string): VideoFileInfo | null {
 	const config = loadVideoConfig();
 	if (!config.enabled) return null;
 
-	const isFilePath = input.startsWith("/") || input.startsWith("./") || input.startsWith("../") || input.startsWith("file://");
-	if (!isFilePath) return null;
-
-	let filePath = input;
-	if (input.startsWith("file://")) {
-		try {
-			filePath = decodeURIComponent(new URL(input).pathname);
-		} catch {
-			return null;
-		}
-	}
+	const filePath = localFilePath(input);
+	if (filePath === null) return null;
 
 	const ext = extname(filePath).toLowerCase();
 	const mimeType = VIDEO_EXTENSIONS[ext];
@@ -141,7 +132,18 @@ export function isVideoFile(input: string): VideoFileInfo | null {
 	};
 }
 
-function resolveFilePath(filePath: string): string | null {
+export function localFilePath(input: string): string | null {
+	const isFilePath = input.startsWith("/") || input.startsWith("./") || input.startsWith("../") || input.startsWith("file://");
+	if (!isFilePath) return null;
+	if (!input.startsWith("file://")) return input;
+	try {
+		return decodeURIComponent(new URL(input).pathname);
+	} catch {
+		return null;
+	}
+}
+
+export function resolveFilePath(filePath: string): string | null {
 	const absolutePath = resolve(filePath);
 	if (existsSync(absolutePath)) return absolutePath;
 

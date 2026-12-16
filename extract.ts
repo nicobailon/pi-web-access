@@ -1,4 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
+import { extname } from "node:path";
+import { pathToFileURL } from "node:url";
 import type TurndownService from "turndown";
 import pLimit from "p-limit";
 import { activityMonitor } from "./activity.ts";
@@ -23,7 +26,7 @@ import { extractWithOllama, isOllamaFetchAvailable } from "./ollama.ts";
 import { extractWithFirecrawl, isFirecrawlAvailable } from "./firecrawl.ts";
 import { extractWithCrawl4ai, isCrawl4aiAvailable } from "./crawl4ai.ts";
 import { extractWithBrightDataUnlocker, isBrightDataUnlockerAvailable } from "./brightdata-unlocker.ts";
-import { isVideoFile, extractVideo, extractVideoFrame, getLocalVideoDuration } from "./video-extract.ts";
+import { isVideoFile, extractVideo, extractVideoFrame, getLocalVideoDuration, localFilePath, resolveFilePath } from "./video-extract.ts";
 import { appendDeclaredWebLinks, discoverDeclaredWebLinks, type DeclaredWebLink } from "./declared-web-links.ts";
 import { fetchRemoteUrl, loadConfiguredFetchContentUserAgent, loadFetchContentCurl, loadFetchContentDomainPolicy, loadFetchContentRedirectPolicy, loadFetchContentUserAgent, loadSsrfConfig, trustedEnvProxyFor, validateRemoteUrl, type DomainPolicy, type Lookup, type RedirectPolicy, type SsrfConfig } from "./ssrf-protection.ts";
 import { createCurlFetch, formatSeconds, getWebSearchConfigPath, type ProxiedRequestInit } from "./utils.ts";
@@ -555,6 +558,53 @@ function safeVideoInfo(url: string): LocalVideoInfoResult {
 	}
 }
 
+async function extractLocalPDF(
+	url: string,
+	filePath: string,
+	signal: AbortSignal | undefined,
+	options: ExtractOptions | undefined,
+): Promise<ExtractedContent> {
+	if (extname(filePath).toLowerCase() !== ".pdf") {
+		return { url, title: "", content: "", error: "Local files: only PDFs, and videos when video is enabled, can be read" };
+	}
+	try {
+		const pdfConfig = loadPDFConfig();
+		if (!pdfConfig.enabled) {
+			return { url, title: "", content: "", error: "PDF extraction is disabled by pdf.enabled", mimeType: "application/pdf" };
+		}
+		if (options?.mode === "raw") {
+			return { url, title: "", content: "", error: "Unsupported content type in raw mode: application/pdf; retry without mode for Markdown, or with mode \"answer\" and a prompt", mimeType: "application/pdf" };
+		}
+		const absolutePath = resolveFilePath(filePath);
+		const info = absolutePath ? await stat(absolutePath) : null;
+		if (!absolutePath || !info?.isFile()) {
+			return { url, title: "", content: "", error: `Local file not found: ${filePath}` };
+		}
+		if (info.size > pdfConfig.maxSizeMB * 1024 * 1024) {
+			return { url, title: "", content: "", error: pdfSizeLimitError(pdfConfig.maxSizeMB).message };
+		}
+		const bytes = await readFile(absolutePath, { signal });
+		if (signal?.aborted) return abortedResult(url);
+		const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+		const result = await extractPDFToMarkdown(buffer, pathToFileURL(absolutePath).href, { signal });
+		return {
+			url,
+			title: result.title,
+			content: options?.mode === "answer" || options?.mode === "extract"
+				? result.content
+				: `PDF extracted and saved to: ${result.outputPath}\n\n${result.content}`,
+			error: null,
+		};
+	} catch (err) {
+		if (isAbortError(err)) return abortedResult(url);
+		const message = errorMessage(err);
+		if (err instanceof CredentialResolutionError || isConfigParseError(err)) {
+			return { url, title: "", content: "", error: message };
+		}
+		return { url, title: "", content: "", error: `PDF extraction failed: ${message}` };
+	}
+}
+
 export async function extractContent(
 	url: string,
 	signal?: AbortSignal,
@@ -764,6 +814,9 @@ export async function extractContent(
 			return { url, title: "", content: "", error: errorMessage(err) };
 		}
 	}
+
+	const localPath = localFilePath(url);
+	if (localPath !== null) return extractLocalPDF(url, localPath, signal, options);
 
 	try {
 		if (!remoteUrl) new URL(url);
