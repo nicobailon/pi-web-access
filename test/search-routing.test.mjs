@@ -642,6 +642,67 @@ test("a Hosted response without web_search_call is invalid and can fall back", a
 	});
 });
 
+test("a Hosted response with a search call but no answer or sources is invalid and can fall back", async () => {
+	const home = await createConfig({
+		searchRouting: { providers: ["openai", "tavily"], fallbackOn: ["invalid-response"] },
+	});
+	const child = runChild(`
+		const calls = [];
+		globalThis.fetch = async (url) => {
+			const target = String(url);
+			calls.push(target);
+			if (target === "https://api.openai.com/v1/responses") return new Response(JSON.stringify({ output: [{ type: "web_search_call", action: { sources: [] } }] }), { status: 200 });
+			if (target === "https://api.tavily.com/search") return new Response(JSON.stringify({ answer: "Tavily fallback answer", results: [] }), { status: 200 });
+			throw new Error("Unexpected fetch: " + target);
+		};
+		const { search } = await import(${JSON.stringify(searchModuleUrl)});
+		const result = await search("empty search call", { provider: "auto" });
+		console.log(JSON.stringify({ provider: result.provider, answer: result.answer, calls }));
+	`, {
+		PI_CODING_AGENT_DIR: home,
+		OPENAI_API_KEY: "openai-test-key",
+		TAVILY_API_KEY: "tavily-test-key",
+	});
+
+	assert.equal(child.status, 0, child.stderr);
+	assert.deepEqual(JSON.parse(child.stdout.trim()), {
+		provider: "tavily",
+		answer: "Tavily fallback answer",
+		calls: ["https://api.openai.com/v1/responses", "https://api.tavily.com/search"],
+	});
+});
+
+test("configured routing skips a provider whose credential command fails, but a named provider still reports it", async () => {
+	const home = await createConfig({
+		braveApiKey: "!exit 1",
+		searchRouting: { providers: ["brave", "tavily"], fallbackOn: ["quota"] },
+	});
+	const child = runChild(`
+		const calls = [];
+		globalThis.fetch = async (url) => {
+			const target = String(url);
+			calls.push(target);
+			if (target === "https://api.tavily.com/search") return new Response(JSON.stringify({ answer: "Tavily fallback answer", results: [] }), { status: 200 });
+			throw new Error("Unexpected fetch: " + target);
+		};
+		const { search } = await import(${JSON.stringify(searchModuleUrl)});
+		const routed = await search("credential route", { provider: "auto" });
+		let named;
+		try { await search("credential route", { provider: "brave" }); named = "no error"; }
+		catch (error) { named = String(error.message); }
+		console.log(JSON.stringify({ provider: routed.provider, named, calls }));
+	`, {
+		PI_CODING_AGENT_DIR: home,
+		TAVILY_API_KEY: "tavily-test-key",
+	});
+
+	assert.equal(child.status, 0, child.stderr);
+	const output = JSON.parse(child.stdout.trim());
+	assert.equal(output.provider, "tavily");
+	assert.match(output.named, /credential resolution failed: command-failed/);
+	assert.deepEqual(output.calls, ["https://api.tavily.com/search"]);
+});
+
 for (const scenario of [
 	{ name: "server_error", fallbackOn: ["transient"], error: { type: "server_error", code: "internal_error", message: "backend exploded" } },
 	{ name: "rate_limit_exceeded", fallbackOn: ["quota"], error: { type: "requests", code: "rate_limit_exceeded", message: "slow down" } },

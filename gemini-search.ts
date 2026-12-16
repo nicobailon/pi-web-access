@@ -539,7 +539,7 @@ function classifyProviderError(provider: ResolvedSearchProvider, err: unknown): 
 		kind = "auth";
 	} else if (/bad request|invalid request/.test(text)) {
 		kind = "invalid-request";
-	} else if (/invalid json|no parseable response|no parseable results|invalid response|returned empty response|no web_search_call/.test(text)) {
+	} else if (/invalid json|no parseable response|no parseable results|invalid response|returned empty response|no web_search_call|no answer or sources/.test(text)) {
 		kind = "invalid-response";
 	} else if (/temporar|service unavailable|server error/.test(text) || (openAIStreamError && /internal error|\bapi error|overloaded/.test(text))) {
 		kind = "transient";
@@ -880,6 +880,11 @@ async function searchWithConfiguredRouting(
 				break;
 			}
 			const classified = classifyProviderError(provider, err);
+			// A key that can't be resolved leaves the provider as unusable as a missing one, which the availability check above skips.
+			if (classified.kind === "credential" && callerOptions.signal?.aborted !== true) {
+				diagnostics.push(`${provider}: unavailable (${errorMessage(err)})`);
+				continue;
+			}
 			diagnostics.push(`${provider} [${classified.kind}]: ${errorMessage(err)}`);
 			if (!routing.fallbackOn.includes(classified.kind as SearchRoutingConfig["fallbackOn"][number])) {
 				throw classified;
