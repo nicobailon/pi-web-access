@@ -383,7 +383,7 @@ test("DeepSeek Fetch takes pi's stored credential, and a sign-in alone makes the
 	assert.equal(output.after, true);
 }));
 
-test("DeepSeek keeps its config and environment fallback when the registry is absent, empty, or failing", async () => {
+test("DeepSeek keeps its config and environment order when the registry is absent, empty, failing, or only has the env key", async () => {
 	await withHome({ deepseekApiKey: "cfg-key" }, (home) => {
 		const output = runChild(`
 			const seen = [];
@@ -400,6 +400,17 @@ test("DeepSeek keeps its config and environment fallback when the registry is ab
 		assert.deepEqual(output.seen, ["Bearer cfg-key", "Bearer cfg-key", "Bearer cfg-key"]);
 		assert.equal(output.emptyAvail, true);
 		assert.equal(output.throwAvail, true);
+	});
+	// Pi resolves DEEPSEEK_API_KEY as provider auth without a sign-in; an explicit config source must still win.
+	await withHome({ deepseekApiKey: "$DS_SEARCH_KEY" }, (home) => {
+		const output = runChild(`
+			const seen = [];
+			globalThis.fetch = async (_url, init) => { seen.push(init.headers.Authorization); return new Response(${JSON.stringify(page([]))}); };
+			const { searchWithDeepSeek } = await import(${JSON.stringify(deepseekModuleUrl)});
+			await searchWithDeepSeek("q", {}, { getAll: () => [], getProviderAuth: async () => ({ auth: { apiKey: "env-key" }, source: "DEEPSEEK_API_KEY" }) });
+			console.log(JSON.stringify({ seen }));
+		`, { PI_CODING_AGENT_DIR: home, DS_SEARCH_KEY: "cfg-key", DEEPSEEK_API_KEY: "env-key" });
+		assert.deepEqual(output.seen, ["Bearer cfg-key"]);
 	});
 	await withHome({}, (home) => {
 		const output = runChild(`
