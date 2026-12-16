@@ -672,10 +672,7 @@ async function isResolvedProviderAvailable(provider: ResolvedSearchProvider, opt
 
 async function isGeminiWebOptionallyAvailable(): Promise<boolean> {
 	try {
-		// Anonymous requests work without cookies, so Gemini Web is available
-		// even when the browser cookie lookup fails.
-		await isGeminiWebAvailable();
-		return true;
+		return !!(await isGeminiWebAvailable());
 	} catch {
 		return false;
 	}
@@ -1045,16 +1042,8 @@ async function searchWithGeminiApi(query: string, options: SearchOptions = {}): 
 }
 
 async function searchWithGeminiWeb(query: string, options: SearchOptions = {}): Promise<SearchResponse | null> {
-	// StreamGenerate also answers anonymous requests, so missing or unusable
-	// browser cookies downgrade the request instead of disabling Gemini Web.
-	// A locked or unreadable cookie database must not block the anonymous
-	// path either, which needs no cookies.
-	let cookies: Record<string, string> = {};
-	try {
-		cookies = (await isGeminiWebAvailable()) ?? {};
-	} catch {
-		// Keep going anonymously; a failed search below surfaces its own errors.
-	}
+	const cookies = await isGeminiWebAvailable();
+	if (!cookies) return null;
 
 	const prompt = buildSearchPrompt(query, options);
 	const activityId = activityMonitor.logStart({ type: "api", query });
