@@ -1,7 +1,7 @@
 import type { ModelThinkingLevel, ThinkingLevel } from "@earendil-works/pi-ai";
 import type { complete, Api, Message, Model } from "@earendil-works/pi-ai/compat";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { findModelWithProviderRouting, isModelInScope, resolveHelperModelSelector, type SummaryThinkingLevel } from "./summary-model-scope.ts";
+import { findModelWithProviderRouting, isModelInScope, resolveHelperModelSelector, SUMMARY_THINKING_LEVELS, type SummaryThinkingLevel } from "./summary-model-scope.ts";
 import type { QueryResultData } from "./storage.ts";
 
 type ProviderHeaders = Record<string, string | null>;
@@ -208,10 +208,22 @@ export function buildDeterministicSummary(results: QueryResultData[]): { summary
 	};
 }
 
-export async function resolveThinkingLevel(model: Model<Api>, requested?: SummaryThinkingLevel): Promise<ModelThinkingLevel | undefined> {
+// Same rule as pi-ai's clampThinkingLevel, kept here because pi-ai is an optional peer that Pi does not
+// install next to extensions, so importing it at call time fails under Pi (#721).
+export function resolveThinkingLevel(model: Model<Api>, requested?: SummaryThinkingLevel): ModelThinkingLevel | undefined {
 	if (!requested) return undefined;
-	const { clampThinkingLevel } = await import("@earendil-works/pi-ai");
-	return clampThinkingLevel(model, requested as ModelThinkingLevel);
+	const available: ModelThinkingLevel[] = model.reasoning
+		? SUMMARY_THINKING_LEVELS.filter(level => {
+			const mapped = model.thinkingLevelMap?.[level];
+			if (mapped === null) return false;
+			return level === "xhigh" || level === "max" ? mapped !== undefined : true;
+		})
+		: ["off"];
+	if (available.includes(requested)) return requested;
+	const index = SUMMARY_THINKING_LEVELS.indexOf(requested);
+	const higher = SUMMARY_THINKING_LEVELS.slice(index).find(level => available.includes(level));
+	const lower = SUMMARY_THINKING_LEVELS.slice(0, index).reverse().find(level => available.includes(level));
+	return higher ?? lower ?? available[0] ?? "off";
 }
 
 async function resolveSummaryModelCandidates(
@@ -396,7 +408,7 @@ export async function generateSummaryDraft(
 					content: [{ type: "text", text: prompt }],
 					timestamp: Date.now(),
 				};
-				const requestedThinkingLevel = await raceSummaryOperation(resolveThinkingLevel(model, thinkingLevel));
+				const requestedThinkingLevel = resolveThinkingLevel(model, thinkingLevel);
 				const enabledThinkingLevel = requestedThinkingLevel && requestedThinkingLevel !== "off"
 					? requestedThinkingLevel as ThinkingLevel
 					: undefined;

@@ -53,7 +53,7 @@ export async function rewriteSearchQuery(
 	if (signal.aborted) throw new Error("Aborted");
 	const compat = usesRegistryStreamSimple || usesRegistryComplete ? undefined : await awaitWithAbort(import("@earendil-works/pi-ai/compat"), signal);
 	if (signal.aborted) throw new Error("Aborted");
-	const requestedThinkingLevel = await awaitWithAbort(resolveThinkingLevel(model, thinkingLevel), signal);
+	const requestedThinkingLevel = resolveThinkingLevel(model, thinkingLevel);
 	const reasoning = requestedThinkingLevel !== "off" ? requestedThinkingLevel : undefined;
 	const context = {
 		messages: [{
