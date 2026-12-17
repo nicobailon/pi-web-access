@@ -138,6 +138,33 @@ test("Keenable maps one domain to site, others to query clauses, and recency to 
 	}
 });
 
+test("Keenable sends the web_search objective trimmed and capped, and leaves it out when blank", async () => {
+	const home = await createHome();
+	try {
+		const child = runChild(`
+			const bodies = [];
+			globalThis.fetch = async (_url, init) => {
+				bodies.push(JSON.parse(init.body));
+				return new Response(JSON.stringify({ results: [{ title: "Result", url: "https://example.com", snippet: "s" }] }), { status: 200 });
+			};
+			const { search } = await import(${JSON.stringify(searchModuleUrl)});
+			await search("plain", { provider: "keenable", objective: "  Find the 2026 release date. Prefer official pages.  " });
+			await search("blank", { provider: "keenable", objective: "   " });
+			await search("absent", { provider: "keenable" });
+			await search("long", { provider: "keenable", objective: "😀".repeat(1200) });
+			console.log(JSON.stringify(bodies));
+		`, { PI_CODING_AGENT_DIR: home });
+		assert.equal(child.status, 0, child.stderr);
+		const [plain, blank, absent, long] = JSON.parse(child.stdout.trim());
+		assert.equal(plain.objective, "Find the 2026 release date. Prefer official pages.");
+		assert.deepEqual(blank, { query: "blank", max_results: 5, snippet_max_length: 500 });
+		assert.deepEqual(absent, { query: "absent", max_results: 5, snippet_max_length: 500 });
+		assert.equal(long.objective, "😀".repeat(1000));
+	} finally {
+		await rm(home, { recursive: true, force: true });
+	}
+});
+
 test("Keenable supports explicit selection but is excluded from auto and provider all", async () => {
 	const home = await createHome();
 	try {

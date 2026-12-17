@@ -1,4 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
+import { extname } from "node:path";
+import { pathToFileURL } from "node:url";
 import type TurndownService from "turndown";
 import pLimit from "p-limit";
 import { activityMonitor } from "./activity.ts";
@@ -14,7 +17,7 @@ import type { BrowserCookieConsent } from "./gemini-web-config.ts";
 import { extractWithParallel, isParallelAvailable } from "./parallel.ts";
 import { extractWithParallelMcp } from "./parallel-mcp.ts";
 import { extractWithTinyFish, isTinyFishAvailable } from "./tinyfish.ts";
-import { extractWithDeepSeek, isDeepSeekAvailable } from "./deepseek.ts";
+import { extractWithDeepSeek, isDeepSeekAvailable, type PiProviderRegistry } from "./deepseek.ts";
 import { extractWithExa, hasExaApiKey } from "./exa.ts";
 import { extractWithQuerit, isQueritAvailable } from "./querit.ts";
 import { extractWithTabstack, isTabstackAvailable } from "./tabstack.ts";
@@ -23,7 +26,7 @@ import { extractWithOllama, isOllamaFetchAvailable } from "./ollama.ts";
 import { extractWithFirecrawl, isFirecrawlAvailable } from "./firecrawl.ts";
 import { extractWithCrawl4ai, isCrawl4aiAvailable } from "./crawl4ai.ts";
 import { extractWithBrightDataUnlocker, isBrightDataUnlockerAvailable } from "./brightdata-unlocker.ts";
-import { isVideoFile, extractVideo, extractVideoFrame, getLocalVideoDuration } from "./video-extract.ts";
+import { isVideoFile, extractVideo, extractVideoFrame, getLocalVideoDuration, localFilePath, resolveFilePath } from "./video-extract.ts";
 import { appendDeclaredWebLinks, discoverDeclaredWebLinks, type DeclaredWebLink } from "./declared-web-links.ts";
 import { fetchRemoteUrl, loadConfiguredFetchContentUserAgent, loadFetchContentCurl, loadFetchContentDomainPolicy, loadFetchContentRedirectPolicy, loadFetchContentUserAgent, loadSsrfConfig, trustedEnvProxyFor, validateRemoteUrl, type DomainPolicy, type Lookup, type RedirectPolicy, type SsrfConfig } from "./ssrf-protection.ts";
 import { createCurlFetch, formatSeconds, getWebSearchConfigPath, type ProxiedRequestInit } from "./utils.ts";
@@ -394,6 +397,8 @@ export interface ExtractOptions {
 	rejectDirectImages?: string;
 	/** Custom DNS resolver used for SSRF validation. Primarily a test seam. */
 	lookup?: Lookup;
+	/** pi's model registry, so a provider signed in to pi supplies its own credential. */
+	modelRegistry?: PiProviderRegistry;
 	/** "same-origin" refuses cross-origin redirects and extraction paths whose redirect
 	 * chain cannot be observed. fetchContent.redirects in config is a floor. */
 	redirects?: RedirectPolicy;
@@ -555,6 +560,56 @@ function safeVideoInfo(url: string): LocalVideoInfoResult {
 		return info ? { status: "video", info } : { status: "not-video" };
 	} catch (err) {
 		return { status: "invalid", error: errorMessage(err) };
+	}
+}
+
+async function extractLocalPDF(
+	url: string,
+	filePath: string,
+	signal: AbortSignal | undefined,
+	options: ExtractOptions | undefined,
+): Promise<ExtractedContent> {
+	try {
+		const absolutePath = resolveFilePath(filePath);
+		const info = absolutePath ? await stat(absolutePath) : null;
+		if (!absolutePath || !info?.isFile()) {
+			return { url, title: "", content: "", error: `Local file not found: ${filePath}` };
+		}
+		if (extname(filePath).toLowerCase() !== ".pdf") {
+			return { url, title: "", content: "", error: "Local files: only PDFs, and videos when video is enabled, can be read" };
+		}
+		const pdfConfig = loadPDFConfig();
+		if (!pdfConfig.enabled) {
+			return { url, title: "", content: "", error: "PDF extraction is disabled by pdf.enabled", mimeType: "application/pdf" };
+		}
+		const maxBytes = pdfConfig.maxSizeMB * 1024 * 1024;
+		if (info.size > maxBytes) {
+			return { url, title: "", content: "", error: pdfSizeLimitError(pdfConfig.maxSizeMB).message };
+		}
+		const bytes = await readFile(absolutePath, { signal });
+		if (signal?.aborted) return abortedResult(url);
+		// The file can grow between stat and read.
+		if (bytes.byteLength > maxBytes) {
+			return { url, title: "", content: "", error: pdfSizeLimitError(pdfConfig.maxSizeMB).message };
+		}
+		const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+		const result = await extractPDFToMarkdown(buffer, pathToFileURL(absolutePath).href, { signal });
+		if (signal?.aborted) return abortedResult(url);
+		return {
+			url,
+			title: result.title,
+			content: options?.mode === "answer" || options?.mode === "extract"
+				? result.content
+				: `PDF extracted and saved to: ${result.outputPath}\n\n${result.content}`,
+			error: null,
+		};
+	} catch (err) {
+		if (isAbortError(err)) return abortedResult(url);
+		const message = errorMessage(err);
+		if (err instanceof CredentialResolutionError || isConfigParseError(err)) {
+			return { url, title: "", content: "", error: message };
+		}
+		return { url, title: "", content: "", error: `PDF extraction failed: ${message}` };
 	}
 }
 
@@ -767,6 +822,9 @@ export async function extractContent(
 			return { url, title: "", content: "", error: errorMessage(err) };
 		}
 	}
+
+	const localPath = localFilePath(url);
+	if (localPath !== null) return extractLocalPDF(url, localPath, signal, options);
 
 	try {
 		if (!remoteUrl) new URL(url);
@@ -1113,10 +1171,11 @@ export async function extractContent(
 
 		if (provider === "deepseek") {
 			try {
-				if (isDeepSeekAvailable()) {
+				if (await isDeepSeekAvailable(options?.modelRegistry)) {
 					const deepseekResult = await extractWithDeepSeek(url, signal, {
 						timeoutMs: options?.timeoutMs,
 						...(options?.lookup ? { lookup: options.lookup } : {}),
+						...(options?.modelRegistry ? { modelRegistry: options.modelRegistry } : {}),
 					});
 					if (deepseekResult) return withDeclaredLinks(deepseekResult);
 				}
@@ -1444,12 +1503,27 @@ async function extractViaHttp(
 		}
 
 		if (options?.mode === "raw") {
-			if (!isTextContentType(contentType)) {
+			const unsupported = () => {
 				activityMonitor.logComplete(activityId, response.status);
 				const hint = isPDFContent ? "; retry without mode for Markdown, or with mode \"answer\" and a prompt" : "";
 				return { url, title: "", content: "", error: `Unsupported content type in raw mode: ${mimeType || "missing"}${hint}`, mimeType, status: response.status };
+			};
+			let text: string;
+			if (isTextContentType(contentType)) {
+				text = await readTextResponseWithLimit(response, maxResponseSize);
+			} else if (!isPDFContent && mimeType.startsWith("application/")) {
+				// Servers label plain files such as CSV downloads with types like application/x-download;
+				// accept those only when the bytes are valid UTF-8 with no NUL, so binaries stay rejected.
+				const buffer = await readResponseBufferWithLimit(response, maxResponseSize, () => responseSizeLimitError(maxResponseSize));
+				try {
+					text = new TextDecoder("utf-8", { fatal: true }).decode(buffer);
+				} catch {
+					return unsupported();
+				}
+				if (text.includes("\0")) return unsupported();
+			} else {
+				return unsupported();
 			}
-			const text = await readTextResponseWithLimit(response, maxResponseSize);
 			activityMonitor.logComplete(activityId, response.status);
 			return { url, title: extractTextTitle(text, url), content: text, error: null, mimeType, status: response.status };
 		}

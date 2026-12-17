@@ -5,7 +5,7 @@
 // WebToolCoreHost hook. This module must stay free of runtime imports from
 // index.ts, curator/summary/activation modules, and @earendil-works/* packages.
 import { existsSync, readFileSync } from "node:fs";
-import type { Usage } from "@earendil-works/pi-ai/compat";
+import type { Usage } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { BrowserCookieConsent } from "./gemini-web-config.ts";
 import type { KeyId } from "@earendil-works/pi-tui";
@@ -337,7 +337,9 @@ function searchStructuredContent(responseId: string, fetchId: string | null, res
 		responseId,
 		fetchId,
 		queries: results.map(({ query, answer, error, provider, providers, results }) => ({
-			query, answer, error, provider, providers,
+			query, answer, error,
+			...(provider !== undefined && { provider }),
+			...(providers !== undefined && { providers }),
 			results: results.map(({ title, url, snippet }) => ({ title, url, snippet })),
 		})),
 	};
@@ -347,7 +349,12 @@ function searchStructuredContent(responseId: string, fetchId: string | null, res
 function fetchStructuredContent(responseId: string | null, results: ExtractedContent[]): FetchContentStructuredContent {
 	return {
 		responseId,
-		urls: results.map(({ url, title, content, error, mimeType, status, duration }) => ({ url, title, content, error, mimeType, status, duration })),
+		urls: results.map(({ url, title, content, error, mimeType, status, duration }) => ({
+			url, title, content, error,
+			...(mimeType !== undefined && { mimeType }),
+			...(status !== undefined && { status }),
+			...(duration !== undefined && { duration }),
+		})),
 	};
 }
 
@@ -375,6 +382,16 @@ function initialContentSlice(content: string, maxChars: number): {
 	};
 }
 
+function isEncodedFindArray(value: string): boolean {
+	if (!value.trimStart().startsWith("[")) return false;
+	try {
+		const parsed: unknown = JSON.parse(value);
+		return Array.isArray(parsed) && parsed.every(item => typeof item === "string");
+	} catch {
+		return false;
+	}
+}
+
 function normalizeFindQueries(value: string | string[]): string[] {
 	const queries = (Array.isArray(value) ? value : [value]).map(query => query.trim()).filter(Boolean);
 	if (queries.length === 0) throw new Error("findText must contain at least one non-empty string");
@@ -396,6 +413,11 @@ function normalizeGetSearchContentParams(params: RawGetSearchContentParams): Get
 
 	if (normalized.query?.trim() === "") delete normalized.query;
 	if (normalized.url?.trim() === "") delete normalized.url;
+	// Bridges that fill every declared field send [] for an unused findText, often with the first findMode value.
+	if (Array.isArray(normalized.findText) && normalized.findText.length === 0) {
+		delete normalized.findText;
+		delete normalized.findMode;
+	}
 
 	if (normalized.findText !== undefined) {
 		delete normalized.offset;
@@ -629,6 +651,8 @@ export interface SearchReturnOptions {
 	approvedSummary?: string;
 	summaryMeta?: SummaryMeta;
 	proxy?: string;
+	/** pi's model registry, forwarded so a background fetch resolves the same credentials. */
+	modelRegistry?: ExtractOptions["modelRegistry"];
 }
 
 /** Tool names and limits a host resolved once at startup. */
@@ -659,7 +683,7 @@ export interface WebToolCoreHost {
 	publishResult?(data: StoredSearchData): void;
 	/** Fetch includeContent pages the provider did not cover in the background and return
 	 * their responseId. When omitted, web_search awaits the same fetch before returning. */
-	startBackgroundFetch?(urls: string[], proxy?: string, provided?: ExtractedContent[]): string | null;
+	startBackgroundFetch?(urls: string[], proxy?: string, provided?: ExtractedContent[], modelRegistry?: ExtractOptions["modelRegistry"]): string | null;
 	/** Answers fetch_content mode "answer"; requires the host's model access. */
 	answerFromPage?(request: PageAnswerRequest, extensionContext: ExtensionContext | undefined, signal?: AbortSignal): Promise<{ text: string; usage?: Usage }>;
 	/** Extraction options every fetch in this host adds (for example direct-image policy). */
@@ -746,9 +770,10 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 	const registeredToolNames = registeredFetchToolNames(settings);
 	const storedContentSources = storedContentSourceNames(settings);
 
-	function fetchOptions(options: ExtractOptions | undefined, proxy?: string): ExtractOptions {
+	function fetchOptions(options: ExtractOptions | undefined, proxy?: string, modelRegistry?: ExtractOptions["modelRegistry"]): ExtractOptions {
 		const merged = host.extractOptions ? { ...(options ?? {}), ...host.extractOptions } : options;
-		return withRegisteredFetchOptions(merged, registeredToolNames, proxy);
+		const built = withRegisteredFetchOptions(merged, registeredToolNames, proxy);
+		return modelRegistry ? { ...built, modelRegistry } : built;
 	}
 
 	function storeFetchResult(responseId: string, data: FetchedContentData, authProfile?: AuthFetchProfile): boolean {
@@ -811,7 +836,7 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 			} satisfies FetchedContentData;
 			host.storeFetchedContent(fetchId, data);
 		} else if (opts.includeContent) {
-			fetchId = host.startBackgroundFetch?.(opts.urls, opts.proxy, opts.inlineContent) ?? null;
+			fetchId = host.startBackgroundFetch?.(opts.urls, opts.proxy, opts.inlineContent, opts.modelRegistry) ?? null;
 		}
 
 		const searchId = storeAndPublishSearch(opts.results);
@@ -897,7 +922,7 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 		const model = validateSearchModelOverride(params.provider, params.model);
 		const { extensionContext: ctx, onUpdate, browserCookieConsent } = call;
 		return runWithProxy(typeof params.proxy === "string" ? params.proxy : undefined, async () => {
-			const rawQueryList: unknown[] = Array.isArray(params.queries)
+			const rawQueryList: unknown[] = Array.isArray(params.queries) && params.queries.length > 0
 				? params.queries
 				: (params.query !== undefined ? expandQueryString(params.query) : []);
 			const queryList = normalizeQueryList(rawQueryList);
@@ -980,7 +1005,7 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 			if (params.includeContent && (call.awaitContent || !host.startBackgroundFetch) && allUrls.length > 0 && !hasFullInlineCoverage(allUrls, inlineContent)) {
 				// Hosts without background notifications, and calls that ask to, wait for the same page fetch instead.
 				const proxy = typeof params.proxy === "string" ? params.proxy : undefined;
-				const fetched = await fetchUncoveredContent(allUrls, inlineContent, urls => fetchAllContent(urls, signal, fetchOptions(undefined, proxy)));
+				const fetched = await fetchUncoveredContent(allUrls, inlineContent, urls => fetchAllContent(urls, signal, fetchOptions(undefined, proxy, call.extensionContext?.modelRegistry)));
 				signal?.throwIfAborted();
 				inlineContent = stripThumbnails(fetched);
 			}
@@ -995,6 +1020,7 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 				approvedSummary,
 				summaryMeta,
 				proxy: typeof params.proxy === "string" ? params.proxy : undefined,
+				modelRegistry: call.extensionContext?.modelRegistry,
 			});
 		});
 	}
@@ -1052,7 +1078,7 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 			if (params.fetchContent && results.length > 0) {
 				const urls = results.slice(0, 5).map((result) => result.url);
 				try {
-					fetched = await fetchAllContent(urls, signal, fetchOptions(undefined, typeof params.proxy === "string" ? params.proxy : undefined));
+					fetched = await fetchAllContent(urls, signal, fetchOptions(undefined, typeof params.proxy === "string" ? params.proxy : undefined, call.extensionContext?.modelRegistry));
 				} catch (err) {
 					if (signal?.aborted || isAbortError(err)) throw err;
 					fetched = urls.map((url) => ({ url, title: "", content: "", error: err instanceof Error ? err.message : String(err) }));
@@ -1165,7 +1191,7 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 				...(authFetchProfile ? { authFetchProfile } : {}),
 				...(call.browserCookieConsent ? { browserCookieConsent: call.browserCookieConsent } : {}),
 			};
-			const fetchResults = await fetchAllContent(urlList, signal, fetchOptions(requestOptions, options.proxy));
+			const fetchResults = await fetchAllContent(urlList, signal, fetchOptions(requestOptions, options.proxy, call.extensionContext?.modelRegistry));
 			// Image-as-payload results (direct images, video frames) set mimeType and/or frames. Answer mode sends
 			// them to the answer model; extract rejects them. A text result that merely attaches a thumbnail
 			// (YouTube analysis) is answered as text.
@@ -1370,6 +1396,10 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 				content: [{ type: "text", text: `findMode ${formatInputValue(params.findMode)} requires findText; provide findText or omit findMode.` }],
 				details: { error: "findMode requires findText" },
 			};
+		}
+		if (typeof params.findText === "string" && isEncodedFindArray(params.findText)) {
+			const error = "findText is a JSON-encoded array; pass an array of strings directly. To search for the literal JSON, pass it as the only element of an array.";
+			return { isError: true, content: [{ type: "text", text: error }], details: { error } };
 		}
 		const data = getResult(params.responseId);
 		if (!data) {
