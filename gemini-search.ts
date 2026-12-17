@@ -539,7 +539,7 @@ function classifyProviderError(provider: ResolvedSearchProvider, err: unknown): 
 		kind = "auth";
 	} else if (/bad request|invalid request/.test(text)) {
 		kind = "invalid-request";
-	} else if (/invalid json|no parseable response|no parseable results|invalid response|returned empty response|no web_search_call/.test(text)) {
+	} else if (/invalid json|no parseable response|no parseable results|invalid response|returned empty response|no web_search_call|no answer or sources/.test(text)) {
 		kind = "invalid-response";
 	} else if (/temporar|service unavailable|server error/.test(text) || (openAIStreamError && /internal error|\bapi error|overloaded/.test(text))) {
 		kind = "transient";
@@ -880,6 +880,11 @@ async function searchWithConfiguredRouting(
 				break;
 			}
 			const classified = classifyProviderError(provider, err);
+			// A key source that can't produce a key leaves the provider as unusable as a missing key, which the availability check above skips. A key the server rejects stays strict.
+			if (err instanceof CredentialResolutionError && err.category !== "oauth-credential-rejected" && callerOptions.signal?.aborted !== true) {
+				diagnostics.push(`${provider}: unavailable (${errorMessage(err)})`);
+				continue;
+			}
 			diagnostics.push(`${provider} [${classified.kind}]: ${errorMessage(err)}`);
 			if (!routing.fallbackOn.includes(classified.kind as SearchRoutingConfig["fallbackOn"][number])) {
 				throw classified;
@@ -1026,8 +1031,7 @@ async function searchWithGeminiApi(query: string, options: SearchOptions = {}): 
 		const results = await resolveGroundingChunks(metadata?.groundingChunks, options.signal);
 
 		if (!answer && results.length === 0) {
-			if (options.model !== undefined) throw new Error("Gemini API returned no answer or sources");
-			return null;
+			throw new Error("Gemini API returned no answer or sources");
 		}
 		return { answer, results };
 	} catch (err) {
