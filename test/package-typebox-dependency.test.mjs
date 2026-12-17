@@ -23,6 +23,8 @@ test("packed installs keep typebox as a peer dependency (hosted by pi at runtime
 		assert.ok(packedFiles.includes("SECURITY.md"));
 		assert.ok(!packedFiles.some((path) => path.startsWith("skills/")));
 		assert.ok(!packedFiles.some((path) => path.startsWith("test/")));
+		// The demo video is served from GitHub through `pi.video`; shipping it added 5 MB to every install.
+		assert.ok(!packedFiles.some((path) => path.endsWith(".mp4")));
 		// Pi installs packages without peers and hosts typebox itself, so the package must not ship a private copy.
 		execFileSync("npm", ["install", "--omit=peer", "--ignore-scripts", "--no-audit", "--no-fund", join(tempDir, filename)], {
 			cwd: tempDir,

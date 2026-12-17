@@ -226,6 +226,9 @@ function buildInput(query: string, options: SearchOptions, tools: readonly XaiSe
 	const lines = [
 		searchInstruction,
 		"Cite your sources inline.",
+		// Without a date Grok guesses the year for "past week" or "last 3 days",
+		// or spends web searches looking it up.
+		`Today's date is ${new Date().toISOString().slice(0, 10)} (UTC).`,
 	];
 
 	if (options.recencyFilter) {
