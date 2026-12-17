@@ -391,6 +391,22 @@ test("get_search_content normalizes bridge defaults for search matches", async (
 	assert.match(result.content[0].text, /ScriptMenu/);
 });
 
+test("get_search_content reads the page when findText is an empty array", async () => {
+	const tool = getContentTool();
+	storeFetchedContent("Example page body");
+
+	assert.equal(Value.Check(tool.parameters.properties.findText, []), true);
+	const result = await tool.execute("call", {
+		responseId: "large-fetch",
+		urlIndex: 0,
+		findText: [],
+		findMode: "exact",
+	});
+
+	assert.equal(result.details.error, undefined);
+	assert.match(result.content[0].text, /Example page body/);
+});
+
 test("get_search_content pages complete search data and validates search ranges", async () => {
 	const tool = getContentTool();
 	const lateSnippet = `LATE_SNIPPET_${"S".repeat(116_000)}`;

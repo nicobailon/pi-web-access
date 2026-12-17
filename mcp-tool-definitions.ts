@@ -99,7 +99,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
 			limit: Type.Optional(Type.Integer({ minimum: 1, description: "Characters to return; values above the configured maximum are rejected, so omit it for the largest page" })),
 			findText: Type.Optional(Type.Union([
 				Type.String({ minLength: 1, maxLength: 500 }),
-				Type.Array(Type.String({ minLength: 1, maxLength: 500 }), { minItems: 1, maxItems: 10 }),
+				Type.Array(Type.String({ minLength: 1, maxLength: 500 }), { maxItems: 10 }),
 			], { description: "Find passages instead of paging" })),
 			findMode: Type.Optional(stringEnum(["exact", "case-insensitive", "fuzzy"])),
 		}, { additionalProperties: false }),

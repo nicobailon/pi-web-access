@@ -413,6 +413,11 @@ function normalizeGetSearchContentParams(params: RawGetSearchContentParams): Get
 
 	if (normalized.query?.trim() === "") delete normalized.query;
 	if (normalized.url?.trim() === "") delete normalized.url;
+	// Bridges that fill every declared field send [] for an unused findText, often with the first findMode value.
+	if (Array.isArray(normalized.findText) && normalized.findText.length === 0) {
+		delete normalized.findText;
+		delete normalized.findMode;
+	}
 
 	if (normalized.findText !== undefined) {
 		delete normalized.offset;
