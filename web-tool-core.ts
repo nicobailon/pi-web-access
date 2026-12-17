@@ -5,7 +5,7 @@
 // WebToolCoreHost hook. This module must stay free of runtime imports from
 // index.ts, curator/summary/activation modules, and @earendil-works/* packages.
 import { existsSync, readFileSync } from "node:fs";
-import type { Usage } from "@earendil-works/pi-ai/compat";
+import type { Usage } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { BrowserCookieConsent } from "./gemini-web-config.ts";
 import type { KeyId } from "@earendil-works/pi-tui";

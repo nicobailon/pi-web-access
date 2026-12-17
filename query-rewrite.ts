@@ -1,4 +1,5 @@
-import type { complete, Api, Model, ProviderHeaders } from "@earendil-works/pi-ai/compat";
+import type { complete } from "@earendil-works/pi-ai/compat";
+import type { Api, Model, ProviderHeaders } from "@earendil-works/pi-ai";
 import { resolveThinkingLevel, type SummaryGenerationContext } from "./summary-review.ts";
 import { awaitWithAbort } from "./abortable.ts";
 import { findModelWithProviderRouting, isModelInScope, resolveHelperModelSelector, type SummaryThinkingLevel } from "./summary-model-scope.ts";
