@@ -5,7 +5,7 @@
 // WebToolCoreHost hook. This module must stay free of runtime imports from
 // index.ts, curator/summary/activation modules, and @earendil-works/* packages.
 import { existsSync, readFileSync } from "node:fs";
-import type { Usage } from "@earendil-works/pi-ai/compat";
+import type { Usage } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { BrowserCookieConsent } from "./gemini-web-config.ts";
 import type { KeyId } from "@earendil-works/pi-tui";
@@ -337,7 +337,9 @@ function searchStructuredContent(responseId: string, fetchId: string | null, res
 		responseId,
 		fetchId,
 		queries: results.map(({ query, answer, error, provider, providers, results }) => ({
-			query, answer, error, provider, providers,
+			query, answer, error,
+			...(provider !== undefined && { provider }),
+			...(providers !== undefined && { providers }),
 			results: results.map(({ title, url, snippet }) => ({ title, url, snippet })),
 		})),
 	};
@@ -347,7 +349,12 @@ function searchStructuredContent(responseId: string, fetchId: string | null, res
 function fetchStructuredContent(responseId: string | null, results: ExtractedContent[]): FetchContentStructuredContent {
 	return {
 		responseId,
-		urls: results.map(({ url, title, content, error, mimeType, status, duration }) => ({ url, title, content, error, mimeType, status, duration })),
+		urls: results.map(({ url, title, content, error, mimeType, status, duration }) => ({
+			url, title, content, error,
+			...(mimeType !== undefined && { mimeType }),
+			...(status !== undefined && { status }),
+			...(duration !== undefined && { duration }),
+		})),
 	};
 }
 
@@ -375,6 +382,16 @@ function initialContentSlice(content: string, maxChars: number): {
 	};
 }
 
+function isEncodedFindArray(value: string): boolean {
+	if (!value.trimStart().startsWith("[")) return false;
+	try {
+		const parsed: unknown = JSON.parse(value);
+		return Array.isArray(parsed) && parsed.every(item => typeof item === "string");
+	} catch {
+		return false;
+	}
+}
+
 function normalizeFindQueries(value: string | string[]): string[] {
 	const queries = (Array.isArray(value) ? value : [value]).map(query => query.trim()).filter(Boolean);
 	if (queries.length === 0) throw new Error("findText must contain at least one non-empty string");
@@ -396,6 +413,11 @@ function normalizeGetSearchContentParams(params: RawGetSearchContentParams): Get
 
 	if (normalized.query?.trim() === "") delete normalized.query;
 	if (normalized.url?.trim() === "") delete normalized.url;
+	// Bridges that fill every declared field send [] for an unused findText, often with the first findMode value.
+	if (Array.isArray(normalized.findText) && normalized.findText.length === 0) {
+		delete normalized.findText;
+		delete normalized.findMode;
+	}
 
 	if (normalized.findText !== undefined) {
 		delete normalized.offset;
@@ -900,7 +922,7 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 		const model = validateSearchModelOverride(params.provider, params.model);
 		const { extensionContext: ctx, onUpdate, browserCookieConsent } = call;
 		return runWithProxy(typeof params.proxy === "string" ? params.proxy : undefined, async () => {
-			const rawQueryList: unknown[] = Array.isArray(params.queries)
+			const rawQueryList: unknown[] = Array.isArray(params.queries) && params.queries.length > 0
 				? params.queries
 				: (params.query !== undefined ? expandQueryString(params.query) : []);
 			const queryList = normalizeQueryList(rawQueryList);
@@ -1374,6 +1396,10 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 				content: [{ type: "text", text: `findMode ${formatInputValue(params.findMode)} requires findText; provide findText or omit findMode.` }],
 				details: { error: "findMode requires findText" },
 			};
+		}
+		if (typeof params.findText === "string" && isEncodedFindArray(params.findText)) {
+			const error = "findText is a JSON-encoded array; pass an array of strings directly. To search for the literal JSON, pass it as the only element of an array.";
+			return { isError: true, content: [{ type: "text", text: error }], details: { error } };
 		}
 		const data = getResult(params.responseId);
 		if (!data) {

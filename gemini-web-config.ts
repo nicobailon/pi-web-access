@@ -112,13 +112,9 @@ export function clearGeminiWebConfigCache(): void {
 	cachedConfig = null;
 }
 
-export function isBrowserCookieAccessAllowed(): boolean {
-	if (sessionGrant) return true;
-	if (process.env.PI_ALLOW_BROWSER_COOKIES === "1" || process.env.FEYNMAN_ALLOW_BROWSER_COOKIES === "1") {
-		return true;
-	}
-	if (!existsSync(CONFIG_PATH)) return false;
-
+// Read fresh on every call, so a setting saved by /google-account applies right away.
+function readAllowBrowserCookies(): unknown {
+	if (!existsSync(CONFIG_PATH)) return undefined;
 	const rawText = readFileSync(CONFIG_PATH, "utf-8");
 	let raw: { allowBrowserCookies?: unknown };
 	try {
@@ -127,5 +123,18 @@ export function isBrowserCookieAccessAllowed(): boolean {
 		const message = err instanceof Error ? err.message : String(err);
 		throw new Error(`Failed to parse ${CONFIG_PATH}: ${message}`);
 	}
-	return raw.allowBrowserCookies === true;
+	return raw.allowBrowserCookies;
+}
+
+export function isBrowserCookieAccessAllowed(): boolean {
+	if (sessionGrant) return true;
+	if (process.env.PI_ALLOW_BROWSER_COOKIES === "1" || process.env.FEYNMAN_ALLOW_BROWSER_COOKIES === "1") {
+		return true;
+	}
+	return readAllowBrowserCookies() === true;
+}
+
+/** True when web-search.json has "allowBrowserCookies": false: the user said no for every session, so don't ask. */
+export function isBrowserCookieAccessTurnedOff(): boolean {
+	return readAllowBrowserCookies() === false;
 }

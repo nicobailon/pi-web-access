@@ -418,7 +418,7 @@ export interface FullSearchOptions extends SearchOptions {
 	extensionContext?: ExtensionContext;
 	/** Lets an explicit Gemini search ask the user to turn on browser cookie access. */
 	browserCookieConsent?: BrowserCookieConsent;
-	/** Forwarded to providers that understand them (category: Exa; objective: Exa, Parallel); ignored elsewhere. */
+	/** Forwarded to providers that understand them (category: Exa; objective: Exa, Parallel, Keenable); ignored elsewhere. */
 	category?: string;
 	objective?: string;
 }

@@ -50,7 +50,9 @@ test("DuckDuckGo uses the fixed HTML endpoint, decodes redirects, and caps resul
 	assert.equal(url.origin + url.pathname, "https://html.duckduckgo.com/html/");
 	assert.equal(url.searchParams.get("q"), "example search");
 	assert.equal(output.capturedHeaders.Accept, "text/html");
-	assert.match(output.capturedHeaders["User-Agent"], /Mozilla/);
+	// DuckDuckGo bot-checks a self-identifying User-Agent on the first request.
+	assert.match(output.capturedHeaders["User-Agent"], /^Mozilla\/5\.0 \(/);
+	assert.doesNotMatch(output.capturedHeaders["User-Agent"], /pi-web-access|compatible;/);
 	assert.equal(output.available, true);
 	assert.deepEqual(output.result.results, [{ title: "Example Docs", url: "https://docs.example.com/a", snippet: "First snippet" }]);
 });

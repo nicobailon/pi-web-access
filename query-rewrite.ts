@@ -1,4 +1,5 @@
-import type { complete, Api, Model, ProviderHeaders } from "@earendil-works/pi-ai/compat";
+import type { complete } from "@earendil-works/pi-ai/compat";
+import type { Api, Model, ProviderHeaders } from "@earendil-works/pi-ai";
 import { resolveThinkingLevel, type SummaryGenerationContext } from "./summary-review.ts";
 import { awaitWithAbort } from "./abortable.ts";
 import { findModelWithProviderRouting, isModelInScope, resolveHelperModelSelector, type SummaryThinkingLevel } from "./summary-model-scope.ts";
@@ -53,7 +54,7 @@ export async function rewriteSearchQuery(
 	if (signal.aborted) throw new Error("Aborted");
 	const compat = usesRegistryStreamSimple || usesRegistryComplete ? undefined : await awaitWithAbort(import("@earendil-works/pi-ai/compat"), signal);
 	if (signal.aborted) throw new Error("Aborted");
-	const requestedThinkingLevel = await awaitWithAbort(resolveThinkingLevel(model, thinkingLevel), signal);
+	const requestedThinkingLevel = resolveThinkingLevel(model, thinkingLevel);
 	const reasoning = requestedThinkingLevel !== "off" ? requestedThinkingLevel : undefined;
 	const context = {
 		messages: [{
