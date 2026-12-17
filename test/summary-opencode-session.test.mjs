@@ -118,11 +118,9 @@ test("thinking summary completion passes the session id", () => {
 				export const complete = () => { throw new Error("complete must not be used for a thinking request"); };
 				export const completeSimple = (...args) => globalThis.completeSimple(...args);
 			\`;
-			const aiSource = \`export const clampThinkingLevel = (_model, level) => level;\`;
 			const loaderSource = \`
 				export async function resolve(specifier, context, next) {
 					if (specifier === "@earendil-works/pi-ai/compat") return { url: "data:text/javascript," + encodeURIComponent(\${JSON.stringify(compatSource)}), shortCircuit: true };
-					if (specifier === "@earendil-works/pi-ai") return { url: "data:text/javascript," + encodeURIComponent(\${JSON.stringify(aiSource)}), shortCircuit: true };
 					return next(specifier, context);
 				}
 			\`;
