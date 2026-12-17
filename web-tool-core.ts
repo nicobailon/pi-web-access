@@ -337,7 +337,9 @@ function searchStructuredContent(responseId: string, fetchId: string | null, res
 		responseId,
 		fetchId,
 		queries: results.map(({ query, answer, error, provider, providers, results }) => ({
-			query, answer, error, provider, providers,
+			query, answer, error,
+			...(provider !== undefined && { provider }),
+			...(providers !== undefined && { providers }),
 			results: results.map(({ title, url, snippet }) => ({ title, url, snippet })),
 		})),
 	};
@@ -347,7 +349,12 @@ function searchStructuredContent(responseId: string, fetchId: string | null, res
 function fetchStructuredContent(responseId: string | null, results: ExtractedContent[]): FetchContentStructuredContent {
 	return {
 		responseId,
-		urls: results.map(({ url, title, content, error, mimeType, status, duration }) => ({ url, title, content, error, mimeType, status, duration })),
+		urls: results.map(({ url, title, content, error, mimeType, status, duration }) => ({
+			url, title, content, error,
+			...(mimeType !== undefined && { mimeType }),
+			...(status !== undefined && { status }),
+			...(duration !== undefined && { duration }),
+		})),
 	};
 }
 
