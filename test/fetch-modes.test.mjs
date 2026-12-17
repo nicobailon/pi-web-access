@@ -210,6 +210,29 @@ test("raw mode rejects PDF bodies with a hint toward Markdown extraction", async
 	assert.match(result.error, /Unsupported content type in raw mode: application\/pdf; retry without mode for Markdown, or with mode "answer"/);
 });
 
+test("raw mode returns a plain-text download served as application/* but rejects binary ones", async () => {
+	const csv = "symbol,name,reportDate\nAAPL,Apple Inc,2027-01-29\n";
+	const bodies = {
+		"/earnings.csv": csv,
+		"/archive.zip": Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00, 0x00]),
+		"/blob.bin": Buffer.from([0xff, 0xfe, 0x41, 0x42]),
+	};
+	globalThis.fetch = async (url) => new Response(bodies[new URL(url).pathname], {
+		headers: { "content-type": "application/x-download", "content-disposition": "attachment; filename=file" },
+	});
+
+	const text = await extractContent("https://example.com/earnings.csv", undefined, { mode: "raw", lookup });
+	assert.equal(text.error, null);
+	assert.equal(text.content, csv);
+	assert.equal(text.mimeType, "application/x-download");
+
+	for (const path of ["/archive.zip", "/blob.bin"]) {
+		const binary = await extractContent(`https://example.com${path}`, undefined, { mode: "raw", lookup });
+		assert.match(binary.error, /Unsupported content type in raw mode: application\/x-download/);
+		assert.equal(binary.content, "");
+	}
+});
+
 test("raw mode keeps data URIs in the exact HTTP body", async () => {
 	const body = "exact data:text/plain,hello%20world body";
 	globalThis.fetch = async () => new Response(body, { headers: { "content-type": "text/plain" } });
