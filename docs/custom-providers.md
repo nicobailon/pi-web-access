@@ -38,6 +38,8 @@ Custom providers run only when you name them. `auto` and `all` never use them.
 
 `{query}` is the search text and `{count}` is the number of results asked for (5 by default, at most 20). Nothing else is filled in.
 
+Paths are dotted, and a number picks an item from an array: `"results.0.content"` is the `content` of the first result.
+
 Each request times out after 60 seconds. The key is removed from any error text. A `domainFilter` is applied to the returned URLs, so a few extra results are asked for when one is set. A `recencyFilter` is not sent, because there is no general way to express it; put a fixed date parameter in `query` or `body` if the API has one.
 
 A name may contain lowercase letters, digits and `-`, and cannot be `auto`, `all`, or the name of a built-in provider.
@@ -304,3 +306,40 @@ Search only; page fetches through SpecStream have no recipe.
 ### brightdata
 
 No recipe. Bright Data's search takes a Google results URL with the query encoded inside it, plus a zone name, and a custom provider only fills in plain text. Bright Data Web Unlocker page fetches still work as before.
+
+## Custom page readers
+
+A custom page reader lets `fetch_content` read pages through any API that takes a URL and answers with the page text in JSON. Define it under `customFetchProviders` and add its name to `fetchRouting.providers` where you want it tried. It never runs unless named there, and for remote pages it also needs `fetchRouting.allowRemoteHostedProviders: true`, even when the reader itself runs on `localhost`, because the reader fetches the page itself and this extension can't check where it goes.
+
+It takes the same request fields as a custom search provider (`url`, `method`, `apiKey`, `apiKeyHeader`, `apiKeyPrefix`, `apiKeyQuery`, `headers`, `query`, `body`). Values may use `{url}`, the page address. Instead of `results` and `fields` it has:
+
+| Field | Required | What it does |
+| --- | --- | --- |
+| `content` | yes | Path to the page text in the response. |
+| `title` | no | Path to the page title. |
+| `error` | no | Path to an error value. When it holds anything other than `null`, `false` or `""`, the read failed. |
+
+A read fails, and the next reader in `fetchRouting.providers` is tried, when the `error` path holds a value, the content is missing or empty, the request fails, or it takes longer than `fetch.timeout`. Any non-empty content counts as a successful read, however short. The names follow the same rules as search providers and cannot be a built-in fetch provider name.
+
+### Keenable fetch
+
+```json
+{
+  "customFetchProviders": {
+    "keenable": {
+      "url": "https://api.keenable.ai/v1/fetch",
+      "method": "POST",
+      "apiKey": "$KEENABLE_API_KEY",
+      "apiKeyHeader": "X-API-Key",
+      "body": { "urls": ["{url}"] },
+      "content": "results.0.content",
+      "title": "results.0.title",
+      "error": "results.0.error.code"
+    }
+  },
+  "fetchRouting": {
+    "providers": ["http", "keenable", "firecrawl"],
+    "allowRemoteHostedProviders": true
+  }
+}
+```
