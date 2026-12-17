@@ -49,7 +49,7 @@ test("DeepSeek posts the query with filters as operators and maps summaries to s
 		};
 		const { searchWithDeepSeek, isDeepSeekAvailable } = await import(${JSON.stringify(deepseekModuleUrl)});
 		const result = await searchWithDeepSeek("node release", { numResults: 8, recencyFilter: "week", domainFilter: ["example.com", "https://example.org/", "-spam.example.com"] });
-		console.log(JSON.stringify({ captured, available: isDeepSeekAvailable(), result }));
+		console.log(JSON.stringify({ captured, available: await isDeepSeekAvailable(), result }));
 	`, { PI_CODING_AGENT_DIR: home });
 	assert.equal(output.available, true);
 	assert.equal(output.captured.url, "https://api.deepseek.com/v1/tools/search");
@@ -88,7 +88,7 @@ test("DeepSeek needs a key, reads DEEPSEEK_API_KEY, and rejects queries over 128
 			const { searchWithDeepSeek, isDeepSeekAvailable } = await import(${JSON.stringify(deepseekModuleUrl)});
 			let error;
 			try { await searchWithDeepSeek("q"); } catch (err) { error = String(err); }
-			console.log(JSON.stringify({ available: isDeepSeekAvailable(), error }));
+			console.log(JSON.stringify({ available: await isDeepSeekAvailable(), error }));
 		`, { PI_CODING_AGENT_DIR: home });
 		assert.equal(output.available, false);
 		assert.match(output.error, /DeepSeek API key not found/);
@@ -342,4 +342,110 @@ test("DeepSeek keeps a long article whose title starts with an error term", () =
 	`, { PI_CODING_AGENT_DIR: home });
 	assert.equal(output.title, "404 Not Found - HTTP");
 	assert.equal(output.content, longBody.trim());
+}));
+
+test("DeepSeek prefers pi's stored credential over config and environment", () => withHome({ deepseekApiKey: "cfg-key" }, (home) => {
+	const output = runChild(`
+		let captured;
+		globalThis.fetch = async (url, init) => {
+			captured = { url: String(url), headers: { ...init.headers } };
+			return new Response(${JSON.stringify(page([]))});
+		};
+		const registry = { getAll: () => [], getProviderAuth: async (provider) => provider === "deepseek" ? { auth: { apiKey: "pi-key" } } : undefined };
+		const { searchWithDeepSeek, isDeepSeekAvailable } = await import(${JSON.stringify(deepseekModuleUrl)});
+		await searchWithDeepSeek("q", {}, registry);
+		console.log(JSON.stringify({ captured, available: await isDeepSeekAvailable(registry) }));
+	`, { PI_CODING_AGENT_DIR: home, DEEPSEEK_API_KEY: "env-key" });
+	assert.equal(output.captured.headers.Authorization, "Bearer pi-key");
+	assert.equal(output.available, true);
+}));
+
+test("DeepSeek Fetch takes pi's stored credential, and a sign-in alone makes the provider available", () => withHome({}, (home) => {
+	const output = runChild(`
+		let captured;
+		globalThis.fetch = async (url, init) => {
+			captured = { url: String(url), headers: { ...init.headers } };
+			return new Response(JSON.stringify({ title: "T", content: "# Body" }), { status: 200 });
+		};
+		const registry = { getAll: () => [], getProviderAuth: async () => ({ auth: { apiKey: "pi-key" }, source: "stored credential" }) };
+		const { extractWithDeepSeek, isDeepSeekAvailable } = await import(${JSON.stringify(deepseekModuleUrl)});
+		const before = await isDeepSeekAvailable();
+		const page = await extractWithDeepSeek("https://example.com/a", undefined, {
+			modelRegistry: registry,
+			lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+		});
+		console.log(JSON.stringify({ captured, page, before, after: await isDeepSeekAvailable(registry) }));
+	`, { PI_CODING_AGENT_DIR: home });
+	assert.equal(output.captured.url, "https://api.deepseek.com/v1/tools/fetch");
+	assert.equal(output.captured.headers.Authorization, "Bearer pi-key");
+	assert.deepEqual(output.page, { url: "https://example.com/a", title: "T", content: "# Body", error: null });
+	assert.equal(output.before, false);
+	assert.equal(output.after, true);
+}));
+
+test("DeepSeek keeps its config and environment order when the registry is absent, empty, failing, or only has the env key", async () => {
+	await withHome({ deepseekApiKey: "cfg-key" }, (home) => {
+		const output = runChild(`
+			const seen = [];
+			globalThis.fetch = async (_url, init) => { seen.push(init.headers.Authorization); return new Response(${JSON.stringify(page([]))}); };
+			const { searchWithDeepSeek, isDeepSeekAvailable } = await import(${JSON.stringify(deepseekModuleUrl)});
+			const noAuth = { getAll: () => [], getProviderAuth: async () => undefined };
+			const emptyAuth = { getAll: () => [], getProviderAuth: async () => ({ auth: {} }) };
+			const throwing = { getAll: () => [], getProviderAuth: async () => { throw new Error("registry down"); } };
+			await searchWithDeepSeek("q", {}, noAuth);
+			await searchWithDeepSeek("q", {}, emptyAuth);
+			await searchWithDeepSeek("q", {}, throwing);
+			console.log(JSON.stringify({ seen, emptyAvail: await isDeepSeekAvailable(emptyAuth), throwAvail: await isDeepSeekAvailable(throwing) }));
+		`, { PI_CODING_AGENT_DIR: home });
+		assert.deepEqual(output.seen, ["Bearer cfg-key", "Bearer cfg-key", "Bearer cfg-key"]);
+		assert.equal(output.emptyAvail, true);
+		assert.equal(output.throwAvail, true);
+	});
+	// Pi resolves DEEPSEEK_API_KEY as provider auth without a sign-in; an explicit config source must still win.
+	// A /login key that happens to equal the env var is still a sign-in and wins.
+	await withHome({ deepseekApiKey: "$DS_SEARCH_KEY" }, (home) => {
+		const output = runChild(`
+			const seen = [];
+			globalThis.fetch = async (_url, init) => { seen.push(init.headers.Authorization); return new Response(${JSON.stringify(page([]))}); };
+			const { searchWithDeepSeek } = await import(${JSON.stringify(deepseekModuleUrl)});
+			await searchWithDeepSeek("q", {}, { getAll: () => [], getProviderAuth: async () => ({ auth: { apiKey: "env-key" }, source: "DEEPSEEK_API_KEY" }) });
+			await searchWithDeepSeek("q", {}, { getAll: () => [], getProviderAuth: async () => ({ auth: { apiKey: "env-key" }, source: "stored credential" }) });
+			console.log(JSON.stringify({ seen }));
+		`, { PI_CODING_AGENT_DIR: home, DS_SEARCH_KEY: "cfg-key", DEEPSEEK_API_KEY: "env-key" });
+		assert.deepEqual(output.seen, ["Bearer cfg-key", "Bearer env-key"]);
+	});
+	await withHome({}, (home) => {
+		const output = runChild(`
+			const seen = [];
+			globalThis.fetch = async (_url, init) => { seen.push(init.headers.Authorization); return new Response(${JSON.stringify(page([]))}); };
+			const { searchWithDeepSeek } = await import(${JSON.stringify(deepseekModuleUrl)});
+			await searchWithDeepSeek("q", {}, { getAll: () => [], getProviderAuth: async () => undefined });
+			console.log(JSON.stringify({ seen }));
+		`, { PI_CODING_AGENT_DIR: home, DEEPSEEK_API_KEY: "env-key" });
+		assert.deepEqual(output.seen, ["Bearer env-key"]);
+	});
+});
+
+test("DeepSeek sends a pi sign-in's key only to api.deepseek.com, and only when pi uses it there", () => withHome({ deepseekApiKey: "cfg-key", deepseekBaseUrl: "https://proxy.example.com" }, (home) => {
+	const output = runChild(`
+		const seen = [];
+		globalThis.fetch = async (url, init) => { seen.push([new URL(String(url)).origin, init.headers.Authorization]); return new Response(${JSON.stringify(page([]))}); };
+		const { searchWithDeepSeek } = await import(${JSON.stringify(deepseekModuleUrl)});
+		const official = { getAll: () => [{ provider: "deepseek", baseUrl: "https://api.deepseek.com" }], getProviderAuth: async () => ({ auth: { apiKey: "pi-key" } }) };
+		await searchWithDeepSeek("q", {}, official);
+		console.log(JSON.stringify({ seen }));
+	`, { PI_CODING_AGENT_DIR: home });
+	assert.deepEqual(output.seen, [["https://proxy.example.com", "Bearer cfg-key"]]);
+
+	const viaGateway = runChild(`
+		const seen = [];
+		globalThis.fetch = async (url, init) => { seen.push([new URL(String(url)).origin, init.headers.Authorization]); return new Response(${JSON.stringify(page([]))}); };
+		const { searchWithDeepSeek } = await import(${JSON.stringify(deepseekModuleUrl)});
+		const modelsJson = { getAll: () => [{ provider: "deepseek", baseUrl: "https://gateway.example.com/v1" }], getProviderAuth: async () => ({ auth: { apiKey: "gateway-key" } }) };
+		const credential = { getAll: () => [], getProviderAuth: async () => ({ auth: { apiKey: "gateway-key", baseUrl: "https://gateway.example.com" } }) };
+		await searchWithDeepSeek("q", {}, modelsJson);
+		await searchWithDeepSeek("q", {}, credential);
+		console.log(JSON.stringify({ seen }));
+	`, { PI_CODING_AGENT_DIR: join(home, "no-config"), DEEPSEEK_API_KEY: "env-key" });
+	assert.deepEqual(viaGateway.seen, [["https://api.deepseek.com", "Bearer env-key"], ["https://api.deepseek.com", "Bearer env-key"]]);
 }));
