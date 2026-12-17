@@ -104,6 +104,16 @@ test("fetch_content keeps structuredContent with the error when a single URL fai
 	assert.equal(data.urls[0].error, result.details.error);
 });
 
+test("structuredContent holds no undefined values (issue #744)", async () => {
+	// A failed query has no `providers`, so it covers the search side.
+	const search = await searchTool.execute("search-json", { queries: ["alpha", "fail"], provider: "brave", workflow: "none" });
+	const fetched = await fetchTool.execute("fetch-json", { urls: [shortUrl, badUrl] });
+	// Strict deepEqual tells an own `undefined` property apart from a missing one; a JSON round trip drops it.
+	for (const data of [search.structuredContent, fetched.structuredContent]) {
+		assert.deepEqual(data, JSON.parse(JSON.stringify(data)));
+	}
+});
+
 test("argument errors carry no structuredContent", async () => {
 	const search = await searchTool.execute("search-empty", { workflow: "none" });
 	assert.equal(search.isError, true);
