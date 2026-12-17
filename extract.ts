@@ -1477,12 +1477,27 @@ async function extractViaHttp(
 		}
 
 		if (options?.mode === "raw") {
-			if (!isTextContentType(contentType)) {
+			const unsupported = () => {
 				activityMonitor.logComplete(activityId, response.status);
 				const hint = isPDFContent ? "; retry without mode for Markdown, or with mode \"answer\" and a prompt" : "";
 				return { url, title: "", content: "", error: `Unsupported content type in raw mode: ${mimeType || "missing"}${hint}`, mimeType, status: response.status };
+			};
+			let text: string;
+			if (isTextContentType(contentType)) {
+				text = await readTextResponseWithLimit(response, maxResponseSize);
+			} else if (!isPDFContent && mimeType.startsWith("application/")) {
+				// Servers label plain files such as CSV downloads with types like application/x-download;
+				// accept those only when the bytes are valid UTF-8 with no NUL, so binaries stay rejected.
+				const buffer = await readResponseBufferWithLimit(response, maxResponseSize, () => responseSizeLimitError(maxResponseSize));
+				try {
+					text = new TextDecoder("utf-8", { fatal: true }).decode(buffer);
+				} catch {
+					return unsupported();
+				}
+				if (text.includes("\0")) return unsupported();
+			} else {
+				return unsupported();
 			}
-			const text = await readTextResponseWithLimit(response, maxResponseSize);
 			activityMonitor.logComplete(activityId, response.status);
 			return { url, title: extractTextTitle(text, url), content: text, error: null, mimeType, status: response.status };
 		}

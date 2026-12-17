@@ -1,6 +1,8 @@
-const THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+// Ordered lowest to highest; resolveThinkingLevel in summary-review.ts relies on the order.
+export const SUMMARY_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+const THINKING_LEVELS = new Set<string>(SUMMARY_THINKING_LEVELS);
 
-export type SummaryThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+export type SummaryThinkingLevel = typeof SUMMARY_THINKING_LEVELS[number];
 
 export interface ModelLike {
 	provider: string;

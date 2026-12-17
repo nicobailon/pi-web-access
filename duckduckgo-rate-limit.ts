@@ -5,7 +5,8 @@ import { defaultSleep, formatWait } from "./brave-rate-limit.ts";
 
 // DuckDuckGo has no API quota, but it shows its bot check to the whole client IP
 // (browsers included) once too many requests come from it, and keeps it up for 7 to 30
-// minutes. Changing the User-Agent, TLS fingerprint or endpoint does not help. Tests from
+// minutes. Changing the User-Agent, TLS fingerprint or endpoint does not lift this one (a
+// non-browser User-Agent gets a separate bot check on every request). Tests from
 // one home IP: 2s apart was blocked after 3 to 34 searches, 5s apart after 22 searches in
 // 10 minutes, 10s apart back to back after 47 searches; 10s apart with at most 10 per 10
 // minutes ran 60 searches in 54 minutes from three processes sharing one budget with no

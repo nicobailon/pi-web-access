@@ -1,6 +1,11 @@
 import { exec, execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { promisify } from "node:util";
+import pLimit from "p-limit";
+import { awaitWithAbort } from "./abortable.ts";
+
+// Separate tool calls have independent query limits but compete for the same shell resources.
+const limitCredentialCommand = pLimit(3);
 
 const execAsync = promisify(exec);
 const execFileAsync = promisify(execFile);
@@ -208,12 +213,17 @@ export async function resolveCredential(options: CredentialOptions): Promise<str
 		if (!command) throw new CredentialResolutionError(options.provider, "invalid-source");
 		let result: CredentialCommandResult;
 		try {
-			result = await (options.runCommand ?? defaultRunCommand)(command, {
-				signal: options.signal,
-				timeoutMs: COMMAND_TIMEOUT_MS,
-				maxOutputBytes: MAX_CREDENTIAL_BYTES,
-				environment: commandEnvironment(options.environment ?? process.env),
+			const pending = limitCredentialCommand(() => {
+				// A caller can stop waiting before its slot opens.
+				options.signal?.throwIfAborted();
+				return (options.runCommand ?? defaultRunCommand)(command, {
+					signal: options.signal,
+					timeoutMs: COMMAND_TIMEOUT_MS,
+					maxOutputBytes: MAX_CREDENTIAL_BYTES,
+					environment: commandEnvironment(options.environment ?? process.env),
+				});
 			});
+			result = await awaitWithAbort(pending, options.signal);
 		} catch (error) {
 			throw new CredentialResolutionError(options.provider, commandFailureCategory(error, options.signal));
 		}

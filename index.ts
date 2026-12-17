@@ -40,7 +40,7 @@ import { isPerplexityAvailable } from "./perplexity.ts";
 import { isExaAvailable } from "./exa.ts";
 import { isGeminiApiAvailable } from "./gemini-api.ts";
 import { browserCookieAccessHint, getActiveGoogleEmail, getGeminiWebAvailabilityDiagnostic, getGeminiWebAvailabilityDiagnosticDetails, isGeminiWebAvailable } from "./gemini-web.ts";
-import { clearGeminiWebConfigCache, getBrowserCookieSelectionFromConfig, grantBrowserCookieAccessForSession, isBrowserCookieAccessAllowed, revokeBrowserCookieAccessForSession, type BrowserCookieConsent } from "./gemini-web-config.ts";
+import { clearGeminiWebConfigCache, getBrowserCookieSelectionFromConfig, grantBrowserCookieAccessForSession, isBrowserCookieAccessAllowed, isBrowserCookieAccessTurnedOff, revokeBrowserCookieAccessForSession, type BrowserCookieConsent } from "./gemini-web-config.ts";
 import { detectBrowserProfiles } from "./chrome-cookies.ts";
 import { isBraveAvailable } from "./brave.ts";
 import { isCurrentModelHostedSearchEligible, isOpenAISearchAvailable, isOpenAISubscriptionModelSelected } from "./openai-search.ts";
@@ -1466,7 +1466,7 @@ export default function (pi: ExtensionAPI) {
 			// Nested calls neither open the curator unless asked nor fetch content in the background.
 			const nested = nestedSearchCallIds.delete(callId);
 			return markToolError(await runWithProxy(typeof params.proxy === "string" ? params.proxy : undefined, async () => {
-				const rawQueryList: unknown[] = Array.isArray(params.queries)
+				const rawQueryList: unknown[] = Array.isArray(params.queries) && params.queries.length > 0
 					? params.queries
 					: (params.query !== undefined ? expandQueryString(params.query) : []);
 				const queryList = normalizeQueryList(rawQueryList);
@@ -1746,7 +1746,7 @@ export default function (pi: ExtensionAPI) {
 
 		renderCall(args, theme) {
 			const input = args as { query?: unknown; queries?: unknown };
-			const rawQueryList: unknown[] = Array.isArray(input.queries)
+			const rawQueryList: unknown[] = Array.isArray(input.queries) && input.queries.length > 0
 				? input.queries
 				: (input.query !== undefined ? expandQueryString(input.query) : []);
 			const queryList = normalizeQueryList(rawQueryList);
@@ -2229,7 +2229,7 @@ export default function (pi: ExtensionAPI) {
 			url: Type.Optional(Type.String()),
 			urlIndex: Type.Optional(Type.Integer({ minimum: 0 })),
 			offset: Type.Optional(Type.Integer({ minimum: 0 })),
-			limit: Type.Optional(Type.Integer({ minimum: 1, maximum: maxInlineContentChars, description: "Characters, default the maximum" })),
+			limit: Type.Optional(Type.Integer({ minimum: 1, maximum: maxInlineContentChars, description: `Characters to return (max ${maxInlineContentChars})` })),
 			findText: Type.Optional(Type.Union([
 				Type.String({ minLength: 1, maxLength: 500 }),
 				Type.Array(Type.String({ minLength: 1, maxLength: 500 }), { minItems: 1, maxItems: 10 }),
@@ -2652,7 +2652,7 @@ export default function (pi: ExtensionAPI) {
 	 * aborts stops waiting with false; the dialog closes once every caller has aborted, and an abort
 	 * is not a "No", so a later call asks again. */
 	function askForBrowserCookies(ctx: ExtensionContext, signal?: AbortSignal): Promise<boolean> {
-		if (browserCookiesDeclined || signal?.aborted) return Promise.resolve(false);
+		if (browserCookiesDeclined || signal?.aborted || isBrowserCookieAccessTurnedOff()) return Promise.resolve(false);
 		if (!browserCookieQuestion) {
 			const dismiss = new AbortController();
 			const question = {
