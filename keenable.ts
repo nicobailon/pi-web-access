@@ -16,6 +16,8 @@ const CONFIG_PATH = getWebSearchConfigPath();
 const SEARCH_TIMEOUT_MS = 30_000;
 const MAX_REQUEST_RESULTS = 50;
 const MAX_SNIPPET_CHARS = 500;
+// Keenable counts the limit in code points after trimming and answers 400 above it.
+const MAX_OBJECTIVE_CODE_POINTS = 1000;
 const RECENCY_DAYS: Record<NonNullable<SearchOptions["recencyFilter"]>, number> = {
 	day: 1,
 	week: 7,
@@ -128,19 +130,25 @@ export function isKeenableAvailable(): boolean {
 	return true;
 }
 
-export async function searchWithKeenable(query: string, options: SearchOptions = {}): Promise<SearchResponse> {
+interface KeenableSearchOptions extends SearchOptions {
+	objective?: string;
+}
+
+export async function searchWithKeenable(query: string, options: KeenableSearchOptions = {}): Promise<SearchResponse> {
 	const apiKey = await getApiKey(options.signal);
 	const numResults = normalizeSearchResultCount(options.numResults);
 	const filters = parseDomainFilter(options.domainFilter);
 	const site = filters.include.length === 1 ? filters.include[0] : undefined;
 	// Results are reapplied to the domain filters locally, so leave a little headroom.
 	const hasDomainClauses = filters.include.length > 1 || filters.exclude.length > 0;
+	const objective = [...(options.objective?.trim() ?? "")].slice(0, MAX_OBJECTIVE_CODE_POINTS).join("").trimEnd();
 	const body = {
 		query: buildQuery(query, filters, site),
 		max_results: hasDomainClauses ? Math.min(MAX_REQUEST_RESULTS, numResults + 5) : numResults,
 		snippet_max_length: MAX_SNIPPET_CHARS,
 		...(site ? { site } : {}),
 		...(options.recencyFilter ? { published_after: publishedAfter(options.recencyFilter) } : {}),
+		...(objective ? { objective } : {}),
 	};
 	const headers: Record<string, string> = {
 		Accept: "application/json",

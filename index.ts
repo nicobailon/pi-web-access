@@ -1,7 +1,7 @@
 import type { AgentToolResult, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Box, Text, truncateToWidth, type KeyId } from "@earendil-works/pi-tui";
 import { Type, type TOptional, type TString, type TUnsafe } from "typebox";
-import type { ExtractedContent } from "./extract.ts";
+import type { ExtractedContent, ExtractOptions } from "./extract.ts";
 import { normalizeFetchContentParams } from "./fetch-params.ts";
 import { answerFromPage } from "./page-query.ts";
 import { rewriteSearchQuery } from "./query-rewrite.ts";
@@ -40,7 +40,7 @@ import { isPerplexityAvailable } from "./perplexity.ts";
 import { isExaAvailable } from "./exa.ts";
 import { isGeminiApiAvailable } from "./gemini-api.ts";
 import { browserCookieAccessHint, getActiveGoogleEmail, getGeminiWebAvailabilityDiagnostic, getGeminiWebAvailabilityDiagnosticDetails, isGeminiWebAvailable } from "./gemini-web.ts";
-import { clearGeminiWebConfigCache, getBrowserCookieSelectionFromConfig, grantBrowserCookieAccessForSession, isBrowserCookieAccessAllowed, revokeBrowserCookieAccessForSession, type BrowserCookieConsent } from "./gemini-web-config.ts";
+import { clearGeminiWebConfigCache, getBrowserCookieSelectionFromConfig, grantBrowserCookieAccessForSession, isBrowserCookieAccessAllowed, isBrowserCookieAccessTurnedOff, revokeBrowserCookieAccessForSession, type BrowserCookieConsent } from "./gemini-web-config.ts";
 import { detectBrowserProfiles } from "./chrome-cookies.ts";
 import { isBraveAvailable } from "./brave.ts";
 import { isCurrentModelHostedSearchEligible, isOpenAISearchAvailable, isOpenAISubscriptionModelSelected } from "./openai-search.ts";
@@ -91,6 +91,7 @@ import {
 	markToolError,
 	normalizeProviderInput,
 	normalizeQueryList,
+	noQueryResult,
 	normalizeRecencyFilter,
 	parseConfigRoot,
 	registeredFetchToolNames,
@@ -363,7 +364,7 @@ async function getProviderAvailability(ctx: ExtensionContext): Promise<ProviderA
 		linkup: allowedProviders.has("linkup") && isLinkupAvailable(),
 		ninerouter: allowedProviders.has("ninerouter") && isNineRouterAvailable(),
 		cloudflare: allowedProviders.has("cloudflare") && isCloudflareSearchAvailable(),
-		deepseek: allowedProviders.has("deepseek") && isDeepSeekAvailable(),
+		deepseek: allowedProviders.has("deepseek") && await isDeepSeekAvailable(ctx.modelRegistry),
 	};
 	return {
 		all: ALL_SEARCH_PROVIDERS.some(provider => provider === "gemini" ? geminiApiAvail : providers[provider]),
@@ -846,13 +847,16 @@ export default function (pi: ExtensionAPI) {
 		refreshUi(ctx);
 	}
 
-	function startBackgroundFetch(urls: string[], proxy?: string, provided?: ExtractedContent[]): string | null {
+	function startBackgroundFetch(urls: string[], proxy?: string, provided?: ExtractedContent[], modelRegistry?: ExtractOptions["modelRegistry"]): string | null {
 		if (urls.length === 0) return null;
 		const fetchId = generateId();
 		const controller = new AbortController();
 		pendingFetches.set(fetchId, controller);
 		Promise.resolve()
-			.then(() => fetchUncoveredContent(urls, provided, missing => runWithProxy(proxy, () => fetchAllContent(missing, controller.signal, withRegisteredFetchOptions(undefined, registeredToolNames, proxy)))))
+			.then(() => fetchUncoveredContent(urls, provided, missing => runWithProxy(proxy, () => {
+				const options = withRegisteredFetchOptions(undefined, registeredToolNames, proxy);
+				return fetchAllContent(missing, controller.signal, modelRegistry ? { ...options, modelRegistry } : options);
+			})))
 			.then((fetched) => {
 				if (!sessionActive || !pendingFetches.has(fetchId)) return;
 				const data = {
@@ -1211,6 +1215,7 @@ export default function (pi: ExtensionAPI) {
 							curated: true,
 							curatedFrom: pc.searchResults.size,
 							proxy: pc.proxy,
+							modelRegistry: ctx.modelRegistry,
 						};
 						if (!payload.rawResults) {
 							const resolvedSummary = resolveSummaryForSubmit(payload, pc.searchResults);
@@ -1240,6 +1245,7 @@ export default function (pi: ExtensionAPI) {
 								approvedSummary: resolvedSummary.approvedSummary,
 								summaryMeta: resolvedSummary.summaryMeta,
 								proxy: pc.proxy,
+								modelRegistry: ctx.modelRegistry,
 							}));
 						} else {
 							const conn = activeCurators.get(callId)?.getConnectionState();
@@ -1439,8 +1445,8 @@ export default function (pi: ExtensionAPI) {
 		promptSnippet:
 			"Web research. Prefer {queries:[...]} with 2-4 varied angles; omit provider unless overriding the default.",
 		parameters: Type.Object({
+			queries: Type.Optional(Type.Array(Type.String(), { description: "Preferred; up to 3 run at once; vary the angle" })),
 			query: Type.Optional(Type.String()),
-			queries: Type.Optional(Type.Array(Type.String(), { description: "Run concurrently (up to three at a time); vary the angle" })),
 			objective: Type.Optional(Type.String({ description: "Goal; Exa API, Parallel" })),
 			numResults: Type.Optional(Type.Integer({ minimum: 1, maximum: 20, description: "Default 5" })),
 			includeContent: Type.Optional(Type.Boolean({ description: "Also fetch full page content" })),
@@ -1466,7 +1472,7 @@ export default function (pi: ExtensionAPI) {
 			// Nested calls neither open the curator unless asked nor fetch content in the background.
 			const nested = nestedSearchCallIds.delete(callId);
 			return markToolError(await runWithProxy(typeof params.proxy === "string" ? params.proxy : undefined, async () => {
-				const rawQueryList: unknown[] = Array.isArray(params.queries)
+				const rawQueryList: unknown[] = Array.isArray(params.queries) && params.queries.length > 0
 					? params.queries
 					: (params.query !== undefined ? expandQueryString(params.query) : []);
 				const queryList = normalizeQueryList(rawQueryList);
@@ -1485,10 +1491,7 @@ export default function (pi: ExtensionAPI) {
 				const recencyFilter = normalizeRecencyFilter(params.recencyFilter);
 
 				if (queryList.length === 0) {
-					return {
-						content: [{ type: "text", text: "Error: No query provided. Use 'query' or 'queries' parameter." }],
-						details: { error: "No query provided" },
-					};
+					return noQueryResult(params);
 				}
 
 				if (shouldCurate && !ctx) {
@@ -1746,7 +1749,7 @@ export default function (pi: ExtensionAPI) {
 
 		renderCall(args, theme) {
 			const input = args as { query?: unknown; queries?: unknown };
-			const rawQueryList: unknown[] = Array.isArray(input.queries)
+			const rawQueryList: unknown[] = Array.isArray(input.queries) && input.queries.length > 0
 				? input.queries
 				: (input.query !== undefined ? expandQueryString(input.query) : []);
 			const queryList = normalizeQueryList(rawQueryList);
@@ -2229,10 +2232,10 @@ export default function (pi: ExtensionAPI) {
 			url: Type.Optional(Type.String()),
 			urlIndex: Type.Optional(Type.Integer({ minimum: 0 })),
 			offset: Type.Optional(Type.Integer({ minimum: 0 })),
-			limit: Type.Optional(Type.Integer({ minimum: 1, maximum: maxInlineContentChars, description: "Characters, default the maximum" })),
+			limit: Type.Optional(Type.Integer({ minimum: 1, maximum: maxInlineContentChars, description: `Characters to return (max ${maxInlineContentChars})` })),
 			findText: Type.Optional(Type.Union([
 				Type.String({ minLength: 1, maxLength: 500 }),
-				Type.Array(Type.String({ minLength: 1, maxLength: 500 }), { minItems: 1, maxItems: 10 }),
+				Type.Array(Type.String({ minLength: 1, maxLength: 500 }), { maxItems: 10 }),
 			], { description: "Find passages instead of paging" })),
 			findMode: Type.Optional(StringEnum(["exact", "case-insensitive", "fuzzy"])),
 		}),
@@ -2652,7 +2655,7 @@ export default function (pi: ExtensionAPI) {
 	 * aborts stops waiting with false; the dialog closes once every caller has aborted, and an abort
 	 * is not a "No", so a later call asks again. */
 	function askForBrowserCookies(ctx: ExtensionContext, signal?: AbortSignal): Promise<boolean> {
-		if (browserCookiesDeclined || signal?.aborted) return Promise.resolve(false);
+		if (browserCookiesDeclined || signal?.aborted || isBrowserCookieAccessTurnedOff()) return Promise.resolve(false);
 		if (!browserCookieQuestion) {
 			const dismiss = new AbortController();
 			const question = {

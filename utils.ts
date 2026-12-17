@@ -258,6 +258,11 @@ export function trimErrorText(text: string): string {
 	return text.replace(/\s+/g, " ").trim().slice(0, 200);
 }
 
+// For sites that bot-check anything that doesn't look like a browser (Gemini Web, DuckDuckGo's
+// HTML search answers a self-identifying or empty User-Agent with its bot check on the first request).
+export const BROWSER_USER_AGENT =
+	"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+
 // Fit frames in 2000×2000 like Pi's tool-result images, so answer mode, which sends frames to another
 // model without that resize, never uploads full 4K frames. Smaller frames are not enlarged.
 export const FRAME_SCALE_FILTER = "scale=w='min(2000,iw)':h='min(2000,ih)':force_original_aspect_ratio=decrease";

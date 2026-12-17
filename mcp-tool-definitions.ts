@@ -61,8 +61,8 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
 		name: "web_search",
 		description: "Search the web for sources or answers. Full results are stored for retrieval with get_search_content by responseId. Prefer 2-4 varied queries.",
 		inputSchema: Type.Object({
+			queries: Type.Optional(Type.Array(Type.String(), { description: "Preferred; run concurrently; vary the angle" })),
 			query: Type.Optional(Type.String()),
-			queries: Type.Optional(Type.Array(Type.String(), { description: "Run concurrently; vary the angle" })),
 			objective: Type.Optional(Type.String({ maxLength: 4096, description: "Goal; Exa API, Parallel" })),
 			numResults: Type.Optional(numResultsSchema),
 			includeContent: Type.Optional(Type.Boolean({ description: "Also fetch full page content" })),
@@ -96,10 +96,10 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
 			url: Type.Optional(Type.String()),
 			urlIndex: Type.Optional(Type.Integer({ minimum: 0 })),
 			offset: Type.Optional(Type.Integer({ minimum: 0 })),
-			limit: Type.Optional(Type.Integer({ minimum: 1, description: "Characters, default the maximum" })),
+			limit: Type.Optional(Type.Integer({ minimum: 1, description: "Characters to return; values above the configured maximum are rejected, so omit it for the largest page" })),
 			findText: Type.Optional(Type.Union([
 				Type.String({ minLength: 1, maxLength: 500 }),
-				Type.Array(Type.String({ minLength: 1, maxLength: 500 }), { minItems: 1, maxItems: 10 }),
+				Type.Array(Type.String({ minLength: 1, maxLength: 500 }), { maxItems: 10 }),
 			], { description: "Find passages instead of paging" })),
 			findMode: Type.Optional(stringEnum(["exact", "case-insensitive", "fuzzy"])),
 		}, { additionalProperties: false }),
