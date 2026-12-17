@@ -71,6 +71,51 @@ test("command sources override stale values, remain lazy, and rotate per resolut
 	assert.equal(calls, 2);
 });
 
+test("concurrent searches bound command fan-out without sharing rotating credentials", async () => {
+	let active = 0;
+	let peak = 0;
+	let calls = 0;
+	const runCommand = async () => {
+		const value = String(++calls);
+		peak = Math.max(peak, ++active);
+		await new Promise(resolve => setImmediate(resolve));
+		active--;
+		return { stdout: value };
+	};
+	const results = await Promise.all(Array.from({ length: 16 }, () =>
+		resolveCredential({ ...options("!rotate"), runCommand })
+	));
+	assert.equal(peak, 3);
+	assert.equal(new Set(results).size, 16);
+});
+
+test("aborting a queued lookup rejects promptly and never starts its command", { timeout: 2000 }, async () => {
+	let release;
+	const gate = new Promise(resolve => { release = resolve; });
+	const busy = Array.from({ length: 3 }, () =>
+		resolveCredential({ ...options("!busy"), runCommand: () => gate })
+	);
+	const controller = new AbortController();
+	let started = false;
+	try {
+		const pending = resolveCredential({
+			...options("!cancelled"),
+			signal: controller.signal,
+			runCommand: async () => {
+				started = true;
+				return { stdout: "unused" };
+			},
+		});
+		controller.abort();
+		await assert.rejects(pending, { category: "command-aborted" });
+	} finally {
+		release({ stdout: "ok" });
+		await Promise.all(busy);
+	}
+	assert.equal(await resolveCredential({ ...options("!next"), runCommand: fake("next") }), "next");
+	assert.equal(started, false);
+});
+
 test("service-account tokens remain absent unless inherited by Pi", async () => {
 	let childEnvironment;
 	await resolveCredential({

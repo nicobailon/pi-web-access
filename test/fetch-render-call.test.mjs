@@ -33,6 +33,11 @@ test("fetch_content renderCall falls back to url when urls is empty", () => {
 	assert.deepEqual(lines, ["fetch https://example.com/docs"]);
 });
 
+test("web_search renderCall falls back to query when queries is empty", () => {
+	const lines = getTool("web_search").renderCall({ query: "pi docs", queries: [] }, theme).render(120).map(line => line.trimEnd());
+	assert.deepEqual(lines, ['search "pi docs"']);
+});
+
 test("fetch_content renderCall tolerates invalid normalized parameters", () => {
 	const tool = getTool("fetch_content");
 	for (const args of [{ auth: 1 }, { mode: "invalid" }, { proxy: null }]) {

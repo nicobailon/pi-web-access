@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { findModelWithProviderRouting } from "../summary-model-scope.ts";
-import { generateSummaryDraft, SUMMARY_GENERATION_DEADLINE_MS } from "../summary-review.ts";
+import { generateSummaryDraft, resolveThinkingLevel, SUMMARY_GENERATION_DEADLINE_MS } from "../summary-review.ts";
 
 const indexUrl = new URL("../index.ts", import.meta.url).href;
 const indexSrc = readFileSync(new URL("../index.ts", import.meta.url), "utf8");
@@ -357,4 +357,24 @@ test("summary and query rewrite defaults use the refreshed model order", () => {
 	}
 	assert.match(queryRewriteSrc, /id: "gpt-5-mini"/);
 	assert.doesNotMatch(queryRewriteSrc, /gpt-4\.1-mini/);
+});
+
+// Expected values follow pi-ai's clampThinkingLevel: a supported level is kept, otherwise the nearest
+// higher supported level, then the nearest lower one. xhigh and max count only when the model maps them.
+test("resolveThinkingLevel clamps a requested level to what the model supports", () => {
+	const cases = [
+		{ name: "no level requested", model: { reasoning: true }, requested: undefined, expected: undefined },
+		{ name: "non-reasoning model", model: { reasoning: false }, requested: "high", expected: "off" },
+		{ name: "supported level kept", model: { reasoning: true }, requested: "high", expected: "high" },
+		{ name: "unmapped xhigh falls back to high", model: { reasoning: true }, requested: "xhigh", expected: "high" },
+		{ name: "unmapped max falls back to high", model: { reasoning: true }, requested: "max", expected: "high" },
+		{ name: "mapped max is the next higher level", model: { reasoning: true, thinkingLevelMap: { max: "max" } }, requested: "xhigh", expected: "max" },
+		{ name: "mapped xhigh is used below unmapped max", model: { reasoning: true, thinkingLevelMap: { xhigh: "xhigh" } }, requested: "max", expected: "xhigh" },
+		{ name: "off unsupported goes to the lowest higher level", model: { reasoning: true, thinkingLevelMap: { off: null, minimal: null } }, requested: "off", expected: "low" },
+		{ name: "no higher level falls back to the nearest lower", model: { reasoning: true, thinkingLevelMap: { high: null } }, requested: "high", expected: "medium" },
+		{ name: "nothing supported", model: { reasoning: true, thinkingLevelMap: { off: null, minimal: null, low: null, medium: null, high: null } }, requested: "low", expected: "off" },
+	];
+	for (const { name, model, requested, expected } of cases) {
+		assert.equal(resolveThinkingLevel(model, requested), expected, name);
+	}
 });

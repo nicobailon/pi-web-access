@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { DuckDuckGoBotCheckError, DuckDuckGoRateLimit, type DuckDuckGoRateLimitOptions } from "./duckduckgo-rate-limit.ts";
 import type { SearchOptions, SearchResult, SearchResponse } from "./perplexity.ts";
 import { normalizeSearchResultCount } from "./search-result-count-normalization.ts";
-import { getWebSearchConfigDir } from "./utils.ts";
+import { BROWSER_USER_AGENT, getWebSearchConfigDir } from "./utils.ts";
 
 const SEARCH_URL = "https://html.duckduckgo.com/html/";
 /** Bot-check pause, shared by every Pi process using this config directory. */
@@ -73,7 +73,7 @@ export async function searchWithDuckDuckGo(query: string, options: SearchOptions
 				method: "GET",
 				headers: {
 					Accept: "text/html",
-					"User-Agent": "Mozilla/5.0 (compatible; pi-web-access/1.0; +https://github.com/nicobailon/pi-web-access)",
+					"User-Agent": BROWSER_USER_AGENT,
 				},
 				signal,
 			});
