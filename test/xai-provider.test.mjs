@@ -164,6 +164,23 @@ test("xAI folds recency and domain filters into the prompt rather than tool para
 	assert.match(body.input, /around 4 distinct sources/);
 });
 
+test("xAI tells the model today's date so relative-time queries resolve", async () => {
+	const home = await createHome({ xaiApiKey: "xai-key" });
+	const child = runChild(`
+		let captured;
+		globalThis.fetch = async (_url, init) => { captured = JSON.parse(init.body); return new Response(${JSON.stringify(successBody())}, { status: 200 }); };
+		const { searchWithXai } = await import(${JSON.stringify(xaiModuleUrl)});
+		const before = new Date().toISOString().slice(0, 10);
+		await searchWithXai("what did @xai post in the last 3 days?", {});
+		const after = new Date().toISOString().slice(0, 10);
+		console.log(JSON.stringify({ input: captured.input, dates: [before, after] }));
+	`, { PI_CODING_AGENT_DIR: home });
+	assert.equal(child.status, 0, child.stderr);
+	const { input, dates } = JSON.parse(child.stdout.trim());
+	assert.ok(dates.some((date) => input.includes(`Today's date is ${date} (UTC).`)), input);
+	assert.match(input, /what did @xai post in the last 3 days\?$/);
+});
+
 // The registry path survives model retirement by walking the appropriate
 // model-candidate list against models pi actually knows. The api-key path
 // can't — nothing tells it which ids are live — so `xaiSearchModel` is its
