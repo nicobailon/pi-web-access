@@ -96,7 +96,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
 			url: Type.Optional(Type.String()),
 			urlIndex: Type.Optional(Type.Integer({ minimum: 0 })),
 			offset: Type.Optional(Type.Integer({ minimum: 0 })),
-			limit: Type.Optional(Type.Integer({ minimum: 1, description: "Characters, default the maximum" })),
+			limit: Type.Optional(Type.Integer({ minimum: 1, description: "Characters to return; values above the configured maximum are rejected, so omit it for the largest page" })),
 			findText: Type.Optional(Type.Union([
 				Type.String({ minLength: 1, maxLength: 500 }),
 				Type.Array(Type.String({ minLength: 1, maxLength: 500 }), { minItems: 1, maxItems: 10 }),
