@@ -75,10 +75,10 @@ test("malformed config falls back during extension registration", () => {
 
 test("default public execution tool definitions retain their compatibility hashes", () => {
 	const expected = {
-		web_search: "7abdcc5697f60daaab03a3a3070d22f8cffe46eb9f9347d22c823f97881494ca",
+		web_search: "8c64df69cb5fc8a6b644cf2ec2b0116cc01d42ab670a27a1827a9f4e15827b58",
 		source_check: "9e1c44321d9a277dc31ce6df4ca309b77126ec5dd3c6967b0a03d5cb82be856f",
 		fetch_content: "e4ab51be6a41dfa665ef794f7faa6d811f43c9f022d1bd525ca74989f2712137",
-		get_search_content: "0671f28d0815f76acaa0afc5267aac8686ea4eaa46978f35bcd674ee6446f30a",
+		get_search_content: "2d5b8043c58f866376e3c8a78bbfbe46f59450e20cb05378cb953fdc185bdd61",
 	};
 	const tools = registered({}).tools.filter(tool => tool.name !== "web_enable");
 	assert.deepEqual(Object.fromEntries(tools.map(({ name, description, parameters }) => [

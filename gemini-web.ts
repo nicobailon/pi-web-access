@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { detectBrowserProfiles, getLastGoogleCookieDiagnostic, getLastGoogleCookieDiagnosticDetails, type BrowserCookieDiagnosticDetails, type CookieMap, getGoogleCookies } from "./chrome-cookies.ts";
 import { getBrowserCookieSelection, isBrowserCookieAccessAllowed, normalizeChromeProfile, type BrowserCookieConsent } from "./gemini-web-config.ts";
-import { getWebSearchConfigPath } from "./utils.ts";
+import { BROWSER_USER_AGENT, getWebSearchConfigPath } from "./utils.ts";
 
 const GEMINI_APP_URL = "https://gemini.google.com/app";
 const GEMINI_STREAM_GENERATE_URL =
@@ -11,9 +11,6 @@ const GEMINI_UPLOAD_URL = "https://content-push.googleapis.com/upload";
 const GEMINI_UPLOAD_PUSH_ID = "feeds/mcudyrk2a4khkz";
 const GOOGLE_LIST_ACCOUNTS_URL =
 	"https://accounts.google.com/ListAccounts?gpsia=1&source=ChromiumBrowser&laf=b64bin&json=standard";
-
-const USER_AGENT =
-	"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 
 const MODEL_HEADER_NAME = "x-goog-ext-525001261-jspb";
 export const DEFAULT_GEMINI_WEB_MODEL = "gemini-3.1-pro";
@@ -269,7 +266,7 @@ async function runGeminiWebOnce(
 			origin: "https://gemini.google.com",
 			referer: "https://gemini.google.com/",
 			"x-same-domain": "1",
-			"user-agent": USER_AGENT,
+			"user-agent": BROWSER_USER_AGENT,
 			[MODEL_HEADER_NAME]: MODEL_HEADERS[model],
 		};
 		if (token) headers.cookie = cookieHeader;
@@ -367,7 +364,7 @@ async function fetchWithCookieRedirects(
 	const allowedOrigin = new URL(url).origin;
 	for (let i = 0; i <= maxRedirects; i++) {
 		const res = await (await resolveGeminiFetch())(current, {
-			headers: { "user-agent": USER_AGENT, cookie: cookieHeader },
+			headers: { "user-agent": BROWSER_USER_AGENT, cookie: cookieHeader },
 			redirect: "manual",
 			signal,
 		});
@@ -482,7 +479,7 @@ async function uploadFile(
 		headers: {
 			"content-type": `multipart/form-data; boundary=${boundary}`,
 			"push-id": GEMINI_UPLOAD_PUSH_ID,
-			"user-agent": USER_AGENT,
+			"user-agent": BROWSER_USER_AGENT,
 			cookie: cookieHeader,
 		},
 		body,

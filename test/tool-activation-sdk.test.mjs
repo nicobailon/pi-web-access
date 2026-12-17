@@ -154,7 +154,7 @@ test("native Pi decides auto for the model selected before the first prompt", as
 	assert.deepEqual(requests[0].tools.map(tool => tool.name), ["web_search", "source_check", "fetch_content", "get_search_content"]);
 });
 
-test("native Pi resumes a session recorded without pi-web-access with its recorded tools", async () => {
+test("native Pi resumes a session recorded without pi-web-access with the web tools added", async () => {
 	const requests = await withNativeEnv({}, async () => {
 		const { faux, requests, captureRequest, start } = nativeHarness();
 		const reply = (context) => {
@@ -173,7 +173,7 @@ test("native Pi resumes a session recorded without pi-web-access with its record
 	});
 	const recorded = requests[0].tools.map(tool => tool.name);
 	assert.ok(recorded.length > 0);
-	assert.deepEqual(requests[1].tools.map(tool => tool.name), recorded);
+	assert.deepEqual(requests[1].tools.map(tool => tool.name), [...recorded, "web_search", "source_check", "fetch_content", "get_search_content", "web_enable"]);
 });
 
 const deferredWebTools = ["web_search", "source_check", "fetch_content", "get_search_content"];

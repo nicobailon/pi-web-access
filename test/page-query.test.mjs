@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { after, test } from "node:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -315,4 +316,47 @@ test("answerFromPage passes the clamped thinking level through registry streamSi
 	assert.equal(calls[0].options.reasoning, "low");
 	assert.equal(calls[1].options.reasoning, undefined);
 	assert.equal(calls[1].options.maxTokens, 2_000);
+});
+
+// Pi does not install the optional @earendil-works/pi-ai peer next to extensions (#721).
+test("answerFromPage answers through the session registry when @earendil-works/pi-ai is not installed", () => {
+	const pageQueryUrl = new URL("../page-query.ts", import.meta.url).href;
+	const loaderSource = `
+		export async function resolve(specifier, context, next) {
+			if (specifier === "@earendil-works/pi-ai" || specifier.startsWith("@earendil-works/pi-ai/")) {
+				throw Object.assign(new Error("Cannot find package '@earendil-works/pi-ai'"), { code: "ERR_MODULE_NOT_FOUND" });
+			}
+			return next(specifier, context);
+		}
+	`;
+	const child = spawnSync(process.execPath, ["--input-type=module"], {
+		encoding: "utf8",
+		timeout: 10_000,
+		env: { ...process.env, PI_CODING_AGENT_DIR: agentDir },
+		input: `
+			import assert from "node:assert/strict";
+			import { register } from "node:module";
+			register("data:text/javascript," + encodeURIComponent(${JSON.stringify(loaderSource)}), import.meta.url);
+			const { answerFromPage } = await import(${JSON.stringify(pageQueryUrl)});
+			const model = { api: "custom-page-api", provider: "test", id: "claude-opus-5-5", input: ["text"], contextWindow: 10_000, reasoning: true, thinkingLevelMap: { off: null, minimal: null, low: "low", medium: "medium", high: "high" } };
+			let options;
+			const ctx = {
+				model,
+				modelRegistry: {
+					find: () => model,
+					getAvailable: () => [model],
+					getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "test-key" }),
+					streamSimple: (_model, _context, callOptions) => {
+						options = callOptions;
+						return { result: async () => ({ stopReason: "stop", content: [{ type: "text", text: "Answer." }] }) };
+					},
+				},
+				scopedModels: [],
+			};
+			const result = await answerFromPage({ question: "Q?", pageText: "Content", sourceUrl: "https://example.com" }, ctx);
+			assert.equal(result.text, "Answer.");
+			assert.equal(options.reasoning, "low");
+		`,
+	});
+	assert.equal(child.status, 0, `${child.error ?? ""}\n${child.stderr}`);
 });

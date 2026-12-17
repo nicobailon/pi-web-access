@@ -418,7 +418,7 @@ export interface FullSearchOptions extends SearchOptions {
 	extensionContext?: ExtensionContext;
 	/** Lets an explicit Gemini search ask the user to turn on browser cookie access. */
 	browserCookieConsent?: BrowserCookieConsent;
-	/** Forwarded to providers that understand them (category: Exa; objective: Exa, Parallel); ignored elsewhere. */
+	/** Forwarded to providers that understand them (category: Exa; objective: Exa, Parallel, Keenable); ignored elsewhere. */
 	category?: string;
 	objective?: string;
 }
@@ -595,7 +595,7 @@ async function searchWithResolvedProvider(
 	if (provider === "linkup") return { ...(await searchWithLinkup(query, options)), provider };
 	if (provider === "ninerouter") return { ...(await searchWithNineRouter(query, options)), provider };
 	if (provider === "cloudflare") return { ...(await searchWithCloudflare(query, options)), provider };
-	if (provider === "deepseek") return { ...(await searchWithDeepSeek(query, options)), provider };
+	if (provider === "deepseek") return { ...(await searchWithDeepSeek(query, options, options.extensionContext?.modelRegistry)), provider };
 	if (provider === "perplexity") return { ...(await searchWithPerplexity(query, options)), provider };
 	if (provider === "searxng") return { ...(await searchWithSearXNG(query, options)), provider };
 	if (provider === "degoog") return { ...(await searchWithDegoog(query, options)), provider };
@@ -660,7 +660,7 @@ async function isResolvedProviderAvailable(provider: ResolvedSearchProvider, opt
 	if (provider === "linkup") return isLinkupAvailable();
 	if (provider === "ninerouter") return isNineRouterAvailable();
 	if (provider === "cloudflare") return isCloudflareSearchAvailable();
-	if (provider === "deepseek") return isDeepSeekAvailable();
+	if (provider === "deepseek") return isDeepSeekAvailable(options.extensionContext?.modelRegistry);
 	if (provider === "perplexity") return isPerplexityAvailable();
 	if (provider === "searxng") return isSearXNGAvailable();
 	if (provider === "degoog") return isDegoogAvailable();
