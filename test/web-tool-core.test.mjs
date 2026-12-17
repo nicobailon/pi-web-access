@@ -248,4 +248,5 @@ test("standalone validation failures are flagged as errors before any network ca
 		assert.equal(result.details.error, result === out.findModeWithoutFindText ? "findMode requires findText" : (result === out.noQuery ? "No query provided" : (result === out.noClaim ? "Missing claim" : "No URL provided (received parameters: none). Use the 'url' parameter, or 'urls' for parallel fetches")));
 	}
 	assert.match(out.noUrl.content[0].text, /No URL provided \(received parameters: none\)\. Use the 'url' parameter/);
+	assert.match(out.noQuery.content[0].text, /No query provided \(received parameters: none\)\. Send queries as an array/);
 });
