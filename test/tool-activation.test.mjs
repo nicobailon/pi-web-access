@@ -32,6 +32,8 @@ function run(config = {}, options = {}) {
 				},
 			};
 			initializeExtension(pi);
+			// The host's transcript restore runs after tools register and before session_start.
+			if (options.restored) active = [...options.restored];
 			const entries = (options.messages ?? []).map((message, index) => ({
 				type: "message", id: "message-" + index, parentId: index ? "message-" + (index - 1) : null,
 				timestamp: new Date(index).toISOString(), message,
@@ -207,13 +209,20 @@ test("legacy conversation without tool declarations preserves eager web tools", 
 	assert.ok(state.before.includes("web_enable"));
 });
 
-test("a resumed transcript that declared its tools without web_enable keeps that set", () => {
+test("a resumed transcript recorded before install keeps the host's choice for the web tools", () => {
 	const tool = name => ({ name, description: "", parameters: { type: "object" } });
 	const turn = { role: "user", content: [{ type: "text", text: "Run: echo hello" }], timestamp: 2 };
 	const event = ["session_start", "before_agent_start"];
-	const upgraded = run({}, { messages: [{ role: "system", content: "", toolsAdded: [tool("read")], timestamp: 1 }, turn], event });
-	assert.equal(upgraded.before.includes("web_enable"), false);
-	assert.deepEqual(upgraded.before.filter(name => defaultNames.includes(name)), []);
+	const preInstall = [{ role: "system", content: "", toolsAdded: [tool("read")], timestamp: 1 }, turn];
+	// Pi activates extension tools the transcript never mentioned (#755).
+	const activated = run({}, { messages: preInstall, event });
+	assert.deepEqual(activated.before, ["read", "foreign_tool", ...defaultNames, "web_enable"]);
+	// Tools the host left off, e.g. with `--tools -name`, stay off.
+	const kept = run({}, { messages: preInstall, event, restored: ["read"] });
+	assert.deepEqual(kept.before, ["read"]);
+
+	const upgraded = run({}, { messages: [{ role: "system", content: "", toolsAdded: [tool("read"), tool("web_search")], timestamp: 1 }, turn], event });
+	assert.deepEqual(upgraded.before, ["read", "foreign_tool", "web_search"]);
 
 	const recorded = run({}, { messages: [{ role: "system", content: "", toolsAdded: [tool("read"), tool("web_enable")], timestamp: 1 }, turn], event });
 	assert.ok(recorded.before.includes("web_enable"));
