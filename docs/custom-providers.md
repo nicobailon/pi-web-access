@@ -303,6 +303,25 @@ Search only; page fetches through SpecStream have no recipe.
 }
 ```
 
+### context-dev
+
+```json
+{
+  "customSearchProviders": {
+    "context-dev": {
+      "url": "https://api.context.dev/v1/search",
+      "method": "POST",
+      "apiKey": "$CONTEXT_DEV_API_KEY",
+      "apiKeyHeader": "Authorization",
+      "apiKeyPrefix": "Bearer ",
+      "body": { "query": "{query}", "limit": "{count}" },
+      "results": "results",
+      "fields": { "title": "title", "url": "url", "snippet": "description" }
+    }
+  }
+}
+```
+
 ### brightdata
 
 No recipe. Bright Data's search takes a Google results URL with the query encoded inside it, plus a zone name, and a custom provider only fills in plain text. Bright Data Web Unlocker page fetches still work as before.
@@ -339,6 +358,34 @@ A read fails, and the next reader in `fetchRouting.providers` is tried, when the
   },
   "fetchRouting": {
     "providers": ["http", "keenable", "firecrawl"],
+    "allowRemoteHostedProviders": true
+  }
+}
+```
+
+### Context.dev fetch
+
+```json
+{
+  "customFetchProviders": {
+    "context-dev": {
+      "url": "https://api.context.dev/v1/web/scrape",
+      "method": "POST",
+      "apiKey": "$CONTEXT_DEV_API_KEY",
+      "apiKeyHeader": "Authorization",
+      "apiKeyPrefix": "Bearer ",
+      "body": {
+        "url": "{url}",
+        "formats": { "markdown": true },
+        "sharedParams": { "mainContentOnly": true }
+      },
+      "content": "markdown.data",
+      "title": "metadata.title",
+      "error": "markdown.error_code"
+    }
+  },
+  "fetchRouting": {
+    "providers": ["http", "context-dev"],
     "allowRemoteHostedProviders": true
   }
 }
