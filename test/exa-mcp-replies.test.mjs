@@ -38,7 +38,7 @@ const ownKeyHint = /Exa: Exa's free MCP search hit its rate limit\. Try again la
 
 // Keyless search where Exa MCP calls get `body`, or the listed replies in turn (the last one
 // repeats); Brave (keyed) answers with one result.
-function exaSearch(body, { config = onlyExa, options = {}, cancelAfterFirstReply = false } = {}) {
+function exaSearch(body, { config = onlyExa, options = {}, cancelAfterFirstReply = false, timeLimitMs = 60_000 } = {}) {
 	const replies = Array.isArray(body) ? body : [{ status: 200, body, headers: { "content-type": "text/event-stream" } }];
 	const home = mkdtempSync(join(tmpdir(), "pi-web-access-exa-mcp-"));
 	writeFileSync(join(home, "web-search.json"), JSON.stringify(config));
@@ -47,11 +47,15 @@ function exaSearch(body, { config = onlyExa, options = {}, cancelAfterFirstReply
 	const child = spawnSync(process.execPath, ["--input-type=module"], {
 		input: `
 			const calls = [];
+			const callTimes = [];
 			const cancel = new AbortController();
+			const realTimeout = AbortSignal.timeout;
+			AbortSignal.timeout = ms => realTimeout.call(AbortSignal, ms === 60_000 ? ${timeLimitMs} : ms);
 			globalThis.fetch = async (url) => {
 				if (${cancelAfterFirstReply}) setTimeout(() => cancel.abort(), 20);
 				const target = String(url);
 				calls.push(target.includes("mcp.exa.ai") ? new URL(target).searchParams.get("tools") : "brave");
+				callTimes.push(performance.now());
 				const replies = ${JSON.stringify(replies)};
 				const reply = replies[Math.min(calls.filter(call => call !== "brave").length, replies.length) - 1];
 				return target.includes("mcp.exa.ai")
@@ -61,9 +65,9 @@ function exaSearch(body, { config = onlyExa, options = {}, cancelAfterFirstReply
 			const { search } = await import(${JSON.stringify(searchUrl)});
 			try {
 				const response = await search("q", { provider: "auto", signal: cancel.signal, ...${JSON.stringify(options)} });
-				console.log(JSON.stringify({ response, calls }));
+				console.log(JSON.stringify({ response, calls, callTimes }));
 			} catch (error) {
-				console.log(JSON.stringify({ error: String(error), calls }));
+				console.log(JSON.stringify({ error: String(error), calls, callTimes }));
 			}
 		`,
 		encoding: "utf8",
@@ -111,6 +115,23 @@ test("a keyless Exa search refused by the per-second limit waits as asked and is
 	assert.equal(response.provider, "exa");
 	assert.equal(response.results[0].url, "https://exa.ai/");
 	assert.deepEqual(calls, ["web_search_exa", "web_search_exa", "web_search_exa"]);
+});
+
+test("a keyless Exa search is sent again only after the wait Exa asked for", () => {
+	const ok = { status: 200, body: mcpBody("Title: Exa\nURL: https://exa.ai/\nText: found"), headers: { "content-type": "text/event-stream" } };
+	const { response, callTimes } = exaSearch([tooManyRequests(1), ok]);
+	assert.equal(response.provider, "exa");
+	assert.equal(callTimes.length, 2);
+	const waited = callTimes[1] - callTimes[0];
+	assert.ok(waited >= 1000, `waited ${waited} ms`);
+});
+
+test("a keyless Exa search whose time limit ends during the wait fails as a timeout, not a cancel", () => {
+	const { error, calls } = exaSearch([tooManyRequests(2)], { timeLimitMs: 100 });
+	assert.match(error, /aborted due to timeout/);
+	assert.deepEqual(calls, ["web_search_exa"]);
+	const { response } = exaSearch([tooManyRequests(2)], { timeLimitMs: 100, config: { searchRouting: { providers: ["exa", "brave"], fallbackOn: ["network"] } } });
+	assert.equal(response?.provider, "brave");
 });
 
 test("a keyless Exa search still refused after two more tries says where to get a key", () => {

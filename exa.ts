@@ -306,7 +306,13 @@ export async function callExaMcp(
 		if (retries >= EXA_MCP_RATE_LIMIT_RETRIES || waitMs === null || waitMs > EXA_MCP_MAX_RETRY_WAIT_MS) {
 			throw new ExaMcpRateLimitError();
 		}
-		await defaultSleep(waitMs + Math.random() * EXA_MCP_RETRY_JITTER_MS, signal);
+		try {
+			await defaultSleep(waitMs + Math.random() * EXA_MCP_RETRY_JITTER_MS, timeLimit);
+		} catch {
+			// The wait says only "Aborted". Report what fetch would: a timeout as a
+			// timeout, so routing can fall back, and a cancel as a cancel.
+			throw timeLimit.reason;
+		}
 	}
 
 	if (!response.ok) {
