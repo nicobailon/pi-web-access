@@ -6,7 +6,7 @@ import type { SearchOptions, SearchResponse } from "./perplexity.ts";
 import { formatSearchResultsAsAnswer } from "./search-answer-formatting.ts";
 import { normalizeSearchResultCount } from "./search-result-count-normalization.ts";
 import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
-import { getWebSearchConfigPath, resolveProviderApiUrl, fetchWithCredentialRedirects } from "./utils.ts";
+import { getWebSearchConfigPath, resolveProviderApiUrl, fetchWithCredentialRedirects, recencyCutoff } from "./utils.ts";
 
 const VALYU_SEARCH_URL = "https://api.valyu.ai/v1/search";
 const CONFIG_PATH = getWebSearchConfigPath();
@@ -87,12 +87,6 @@ function mapDomainFilter(domainFilter: string[] | undefined): { included_sources
 	};
 }
 
-function recencyToStartDate(filter: SearchOptions["recencyFilter"]): string | undefined {
-	if (!filter) return undefined;
-	const days = { day: 1, week: 7, month: 30, year: 365 }[filter];
-	return days ? new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10) : undefined;
-}
-
 function text(value: unknown, limit: number): string {
 	return typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, limit) : "";
 }
@@ -120,7 +114,7 @@ export function isValyuAvailable(): boolean {
 export async function searchWithValyu(query: string, options: SearchOptions & { includeContent?: boolean } = {}): Promise<SearchResponse> {
 	const apiKey = await requireApiKey(options.signal);
 	const numResults = normalizeSearchResultCount(options.numResults);
-	const startDate = recencyToStartDate(options.recencyFilter);
+	const startDate = options.recencyFilter ? recencyCutoff(options.recencyFilter).toISOString().slice(0, 10) : undefined;
 	const activityId = activityMonitor.logStart({ type: "api", query });
 	let response: Response;
 	try {

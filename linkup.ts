@@ -6,7 +6,7 @@ import type { ExtractedContent } from "./extract.ts";
 import type { SearchOptions, SearchResponse } from "./perplexity.ts";
 import { formatSearchResultsAsAnswer } from "./search-answer-formatting.ts";
 import { normalizeSearchResultCount } from "./search-result-count-normalization.ts";
-import { fetchWithCredentialRedirects, getWebSearchConfigPath, resolveProviderApiUrl } from "./utils.ts";
+import { fetchWithCredentialRedirects, getWebSearchConfigPath, recencyCutoff, resolveProviderApiUrl } from "./utils.ts";
 
 const LINKUP_SEARCH_URL = "https://api.linkup.so/v1/search";
 const CONFIG_PATH = getWebSearchConfigPath();
@@ -69,12 +69,6 @@ function domainFilters(values: string[] | undefined): { include: string[]; exclu
 	return { include, exclude };
 }
 
-function recencyToDate(filter: SearchOptions["recencyFilter"]): string | undefined {
-	if (!filter) return undefined;
-	const days = { day: 1, week: 7, month: 30, year: 365 }[filter];
-	return new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
-}
-
 function text(value: unknown): string {
 	return typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
 }
@@ -103,7 +97,7 @@ export async function searchWithLinkup(query: string, options: SearchOptions & {
 		throw new Error(`Linkup API key not found. Set linkupApiKey in ${CONFIG_PATH} or LINKUP_API_KEY. Get a key at https://app.linkup.so`);
 	}
 	const numResults = normalizeSearchResultCount(options.numResults);
-	const fromDate = recencyToDate(options.recencyFilter);
+	const fromDate = options.recencyFilter ? recencyCutoff(options.recencyFilter).toISOString().slice(0, 10) : undefined;
 	const timeout = AbortSignal.timeout(SEARCH_TIMEOUT_MS);
 	const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout;
 	const activityId = activityMonitor.logStart({ type: "api", query });
