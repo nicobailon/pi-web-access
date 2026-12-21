@@ -5,7 +5,7 @@ import { activityMonitor } from "./activity.ts";
 import { normalizeDomain } from "./domain-filter-normalization.ts";
 import type { SearchOptions, SearchResponse, SearchResult } from "./perplexity.ts";
 import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
-import { fetchWithCredentialRedirects, getWebSearchConfigPath } from "./utils.ts";
+import { fetchWithCredentialRedirects, getWebSearchConfigPath, recencyOffsetDays } from "./utils.ts";
 
 const OPENAI_RESPONSES_URL = "https://api.openai.com/v1/responses";
 const CODEX_RESPONSES_URL = "https://chatgpt.com/backend-api/codex/responses";
@@ -661,14 +661,13 @@ function buildAlphaSearchBody(query: string, options: SearchOptions, model: stri
 	if (filters?.blockedDomains?.length) {
 		throw new OpenAIAlphaSearchUnsupportedError("OpenAI alpha/search: unsupported excluded domains; use another search provider or disable openaiUseAlphaSearch");
 	}
-	const recencyDays = { day: 1, week: 7, month: 30, year: 365 };
 	return {
 		id: randomUUID(),
 		model,
 		commands: {
 			search_query: [{
 				q: query,
-				...(options.recencyFilter ? { recency: recencyDays[options.recencyFilter] } : {}),
+				...(options.recencyFilter ? { recency: recencyOffsetDays(options.recencyFilter) } : {}),
 				...(filters?.allowedDomains ? { domains: filters.allowedDomains } : {}),
 			}],
 		},
