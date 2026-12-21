@@ -8,7 +8,7 @@ import { formatSearchResultsAsAnswer } from "./search-answer-formatting.ts";
 import { normalizeSearchResultCount } from "./search-result-count-normalization.ts";
 import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
 import { loadFetchContentDomainPolicy, loadSsrfConfig, validateRemoteUrl } from "./ssrf-protection.ts";
-import { fetchWithCredentialRedirects, getWebSearchConfigPath, resolveProviderApiUrl } from "./utils.ts";
+import { fetchWithCredentialRedirects, getWebSearchConfigPath, recencyCutoff, resolveProviderApiUrl } from "./utils.ts";
 
 const DEEPSEEK_SEARCH_URL = "https://api.deepseek.com/v1/tools/search";
 const DEEPSEEK_FETCH_URL = "https://api.deepseek.com/v1/tools/fetch";
@@ -19,12 +19,6 @@ const FETCH_TIMEOUT_MS = 60_000;
 const MAX_QUERY_CHARS = 128;
 // `summary` is documented as 600-800 characters and written for models; keep it whole.
 const MAX_SNIPPET_CHARS = 800;
-const RECENCY_DAYS: Record<NonNullable<SearchOptions["recencyFilter"]>, number> = {
-	day: 1,
-	week: 7,
-	month: 30,
-	year: 365,
-};
 
 interface WebSearchConfig {
 	deepseekBaseUrl?: unknown;
@@ -128,8 +122,7 @@ function buildQuery(query: string, options: SearchOptions): string {
 	if (include.length > 0) parts.push(include.map(domain => `site:${domain}`).join(" OR "));
 	for (const domain of exclude) parts.push(`-site:${domain}`);
 	if (options.recencyFilter) {
-		const after = new Date(Date.now() - RECENCY_DAYS[options.recencyFilter] * 86_400_000).toISOString().slice(0, 10);
-		parts.push(`after:${after}`);
+		parts.push(`after:${recencyCutoff(options.recencyFilter).toISOString().slice(0, 10)}`);
 	}
 	const built = parts.join(" ");
 	const length = [...built].length;

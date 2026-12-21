@@ -4,7 +4,7 @@ import { normalizeDomain } from "./domain-filter-normalization.ts";
 import type { ExtractedContent, ExtractOptions } from "./extract.ts";
 import type { SearchOptions, SearchResponse } from "./perplexity.ts";
 import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
-import { fetchWithCredentialRedirects, getWebSearchConfigPath, resolveProviderApiUrl } from "./utils.ts";
+import { fetchWithCredentialRedirects, getWebSearchConfigPath, recencyCutoff, resolveProviderApiUrl } from "./utils.ts";
 
 const PARALLEL_API_BASE_URL = "https://api.parallel.ai";
 const CONFIG_PATH = getWebSearchConfigPath();
@@ -168,13 +168,6 @@ function activityContext(
 	return url.includes("/search") ? { type: "api", query: "Parallel search" } : { type: "fetch", url };
 }
 
-function recencyToAfterDate(filter: string): string {
-	const now = new Date();
-	const offsets: Record<string, number> = { day: 1, week: 7, month: 30, year: 365 };
-	const days = offsets[filter] ?? 0;
-	return new Date(now.getTime() - days * 86_400_000).toISOString().slice(0, 10);
-}
-
 function mapDomainFilter(domainFilter: string[] | undefined): { include_domains?: string[]; exclude_domains?: string[] } {
 	if (!domainFilter?.length) return {};
 	const include_domains: string[] = [];
@@ -195,7 +188,7 @@ function buildSearchRequestBody(query: string, options: ParallelSearchOptions = 
 	const numResults = Math.max(1, Math.min(Math.floor(options.numResults ?? 5), 20));
 	const sourcePolicy = {
 		...mapDomainFilter(options.domainFilter),
-		...(options.recencyFilter ? { after_date: recencyToAfterDate(options.recencyFilter) } : {}),
+		...(options.recencyFilter ? { after_date: recencyCutoff(options.recencyFilter).toISOString().slice(0, 10) } : {}),
 	};
 	return {
 		objective: options.objective?.trim() || query,

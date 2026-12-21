@@ -1,10 +1,11 @@
 import { existsSync, readFileSync } from "node:fs";
 import { activityMonitor } from "./activity.ts";
+import { defaultSleep, parseRetryAfterMs } from "./brave-rate-limit.ts";
 import type { ExtractedContent, ExtractOptions } from "./extract.ts";
 import type { SearchOptions, SearchResponse } from "./perplexity.ts";
 import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
 import { loadFetchContentDomainPolicy, loadSsrfConfig, validateRemoteUrl } from "./ssrf-protection.ts";
-import { fetchWithCredentialRedirects, getWebSearchConfigPath, isRecord, resolveApiBaseUrl } from "./utils.ts";
+import { fetchWithCredentialRedirects, getWebSearchConfigPath, isRecord, recencyCutoff, resolveApiBaseUrl } from "./utils.ts";
 
 const EXA_API_BASE_URL = "https://api.exa.ai";
 const EXA_MCP_URL = "https://mcp.exa.ai/mcp";
@@ -13,6 +14,10 @@ const EXA_MCP_ADVANCED_TOOL = "web_search_advanced_exa";
 const EXA_MCP_BASIC_TOOL = "web_search_exa";
 const CONTENTS_TIMEOUT_MS = 60_000;
 const MAX_EXA_OBJECTIVE_LENGTH = 4096;
+const EXA_API_KEYS_URL = "https://dashboard.exa.ai/api-keys";
+const EXA_MCP_RATE_LIMIT_RETRIES = 2;
+const EXA_MCP_MAX_RETRY_WAIT_MS = 5_000;
+const EXA_MCP_RETRY_JITTER_MS = 250;
 
 interface WebSearchConfig {
 	exaApiKey?: unknown;
@@ -121,18 +126,6 @@ function requestSignal(signal?: AbortSignal): AbortSignal {
 	return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
 
-function recencyToStartDate(filter: string): string {
-	const now = new Date();
-	const offsets: Record<string, number> = {
-		day: 1,
-		week: 7,
-		month: 30,
-		year: 365,
-	};
-	const days = offsets[filter] ?? 0;
-	return new Date(now.getTime() - days * 86400000).toISOString();
-}
-
 function mapDomainFilter(domainFilter: string[] | undefined): { includeDomains?: string[]; excludeDomains?: string[] } {
 	if (!domainFilter?.length) return {};
 	const includeDomains = domainFilter
@@ -149,7 +142,7 @@ function mapDomainFilter(domainFilter: string[] | undefined): { includeDomains?:
 }
 
 function exaSearchArgs(query: string, options: ExaSearchOptions, searchType: ExaSearchType): Record<string, unknown> {
-	const startDate = options.recencyFilter ? recencyToStartDate(options.recencyFilter) : null;
+	const startDate = options.recencyFilter ? recencyCutoff(options.recencyFilter).toISOString() : null;
 	return {
 		query,
 		type: searchType,
@@ -256,37 +249,62 @@ function toSearchResponse(
 	return response;
 }
 
+/** Exa's own reply carries the link to get a key, but its text is not shown, so this one names it. */
+class ExaMcpRateLimitError extends Error {
+	constructor() {
+		super(`Exa's free MCP search hit its rate limit. Try again later, or set exaApiKey in ${CONFIG_PATH} or EXA_API_KEY to use your own key. Get a key at ${EXA_API_KEYS_URL}`);
+	}
+}
+
 export async function callExaMcp(
 	toolName: string,
 	args: Record<string, unknown>,
 	signal?: AbortSignal,
 ): Promise<string> {
-	const response = await fetch(`${EXA_MCP_URL}?tools=${toolName}`, {
-		method: "POST",
-		headers: {
-			"Content-Type": "application/json",
-			"Accept": "application/json, text/event-stream",
-			"x-exa-source": "pi-web-access",
+	const requestBody = JSON.stringify({
+		jsonrpc: "2.0",
+		id: 1,
+		method: "tools/call",
+		params: {
+			name: toolName,
+			arguments: args,
 		},
-		body: JSON.stringify({
-			jsonrpc: "2.0",
-			id: 1,
-			method: "tools/call",
-			params: {
-				name: toolName,
-				arguments: args,
-			},
-		}),
-		signal: requestSignal(signal),
 	});
+
+	// One time limit for the search, however many times it is sent.
+	const timeLimit = requestSignal(signal);
+	let response: Response;
+	for (let retries = 0; ; retries++) {
+		response = await fetch(`${EXA_MCP_URL}?tools=${toolName}`, {
+			method: "POST",
+			headers: {
+				"Content-Type": "application/json",
+				"Accept": "application/json, text/event-stream",
+				"x-exa-source": "pi-web-access",
+			},
+			body: requestBody,
+			signal: timeLimit,
+		});
+		if (response.status !== 429) break;
+		await response.body?.cancel();
+		// The per-second limit asks for a wait of about a second, which a batch of
+		// searches can sit out. The daily limit asks for hours. The random part keeps
+		// a batch's refused searches from all coming back in the same instant.
+		const waitMs = parseRetryAfterMs(response.headers);
+		if (retries >= EXA_MCP_RATE_LIMIT_RETRIES || waitMs === null || waitMs > EXA_MCP_MAX_RETRY_WAIT_MS) {
+			throw new ExaMcpRateLimitError();
+		}
+		try {
+			await defaultSleep(waitMs + Math.random() * EXA_MCP_RETRY_JITTER_MS, timeLimit);
+		} catch {
+			// The wait says only "Aborted". Report what fetch would: a timeout as a
+			// timeout, so routing can fall back, and a cancel as a cancel.
+			throw timeLimit.reason;
+		}
+	}
 
 	if (!response.ok) {
 		const errorText = await response.text();
-		if (response.status === 429) {
-			throw new Error(
-				`Exa MCP rate limit reached (429). Add "exaApiKey" to ${CONFIG_PATH} for unthrottled Exa search: ${errorText.slice(0, 200)}`,
-			);
-		}
 		throw new Error(`Exa MCP error ${response.status}: ${errorText.slice(0, 300)}`);
 	}
 
@@ -327,11 +345,9 @@ export async function callExaMcp(
 		throw new Error(`Exa MCP error${code}: ${message}`);
 	}
 
-	// The free endpoint answers a rate limit with HTTP 200 and this flag, not a 429.
+	// The free endpoint answers some rate limits with HTTP 200 and this flag, not a 429.
 	if (parsed.result?._meta?.["ai.exa/rateLimited"] === true) {
-		throw new Error(
-			`Exa's free MCP search hit its rate limit. Add "exaApiKey" to ${CONFIG_PATH} or set EXA_API_KEY for unthrottled Exa search.`,
-		);
+		throw new ExaMcpRateLimitError();
 	}
 
 	if (parsed.result?.isError) {
@@ -473,7 +489,8 @@ async function searchWithFilteredExaMcp(
 			textMaxCharacters: options.includeContent ? 50000 : 3000,
 		}, options.signal);
 	} catch (err) {
-		if (isAbortMessage(err instanceof Error ? err.message : String(err))) throw err;
+		// The basic tool draws on the same rate limit, so it would be refused too.
+		if (err instanceof ExaMcpRateLimitError || isAbortMessage(err instanceof Error ? err.message : String(err))) throw err;
 		// The basic tool ignores every argument except query/numResults, so the
 		// filters degrade into the query text.
 		return toMcpSearchResponse(await callExaMcp(EXA_MCP_BASIC_TOOL, basicArgs, options.signal), options);
