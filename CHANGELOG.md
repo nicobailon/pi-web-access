@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- `linkedom`, the HTML parser `fetch_content` and DuckDuckGo search use, is updated from 0.16 to 0.18.15. It pulls in `css-what` 8.1.0, which fixes [GHSA-4x64-245j-54h4](https://github.com/advisories/GHSA-4x64-245j-54h4), [GHSA-2xp8-p559-r942](https://github.com/advisories/GHSA-2xp8-p559-r942) and [GHSA-9j36-46c5-8qff](https://github.com/advisories/GHSA-9j36-46c5-8qff), so `npm audit` no longer reports them. pi-web-access only runs its own fixed CSS selectors, never ones taken from a fetched page, and page extraction gives the same results as before. Thanks to [@ismailcetinkaya322-cyber](https://github.com/ismailcetinkaya322-cyber) for [issue #776](https://github.com/nicobailon/pi-web-access/issues/776).
+
 ### Added
 
 - The README explains `Blocked internal address` errors on networks whose VPN or DNS filter answers public hostnames with private addresses: how to confirm it, and the safe ways to fix it, from changing the resolver to allowing only the rewritten range. Thanks to [@Zarakoz](https://github.com/Zarakoz) for reporting [#782](https://github.com/nicobailon/pi-web-access/issues/782).
