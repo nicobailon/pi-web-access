@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- The README explains `Blocked internal address` errors on networks whose VPN or DNS filter answers public hostnames with private addresses: how to confirm it, and the safe ways to fix it, from changing the resolver to allowing only the rewritten range. Thanks to [@Zarakoz](https://github.com/Zarakoz) for reporting [#782](https://github.com/nicobailon/pi-web-access/issues/782).
+
 ### Fixed
 
 - Keyless Exa search waits and tries again when Exa's free endpoint refuses a search for coming too soon after the last ones. Exa answers with how long to wait, about a second; the search is now sent again after that wait, up to twice. Before, the search failed at once, so a `web_search` call with several queries lost most of them. A refusal that asks for a longer wait, such as the daily limit, still fails at once.
