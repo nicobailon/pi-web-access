@@ -4,19 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-### Fixed
-
-- `linkedom`, the HTML parser `fetch_content` and DuckDuckGo search use, is updated from 0.16 to 0.18.15. It pulls in `css-what` 8.1.0, which fixes [GHSA-4x64-245j-54h4](https://github.com/advisories/GHSA-4x64-245j-54h4), [GHSA-2xp8-p559-r942](https://github.com/advisories/GHSA-2xp8-p559-r942) and [GHSA-9j36-46c5-8qff](https://github.com/advisories/GHSA-9j36-46c5-8qff), so `npm audit` no longer reports them. pi-web-access only runs its own fixed CSS selectors, never ones taken from a fetched page, and page extraction gives the same results as before. Thanks to [@ismailcetinkaya322-cyber](https://github.com/ismailcetinkaya322-cyber) for [issue #776](https://github.com/nicobailon/pi-web-access/issues/776).
-
 ### Added
 
+- `docs/custom-providers.md` has Context.dev recipes for search and for reading pages, so it can be used with a few lines of `web-search.json`. Thanks to [@dhruvil-codes](https://github.com/dhruvil-codes) for [PR #779](https://github.com/nicobailon/pi-web-access/pull/779).
 - The README explains `Blocked internal address` errors on networks whose VPN or DNS filter answers public hostnames with private addresses: how to confirm it, and the safe ways to fix it, from changing the resolver to allowing only the rewritten range. Thanks to [@Zarakoz](https://github.com/Zarakoz) for reporting [#782](https://github.com/nicobailon/pi-web-access/issues/782).
 
 ### Fixed
 
-- Keyless Exa search waits and tries again when Exa's free endpoint refuses a search for coming too soon after the last ones. Exa answers with how long to wait, about a second; the search is now sent again after that wait, up to twice. Before, the search failed at once, so a `web_search` call with several queries lost most of them. A refusal that asks for a longer wait, such as the daily limit, still fails at once.
-- The error for Exa's free rate limit now says to try again later or use your own Exa key, and where to get one. Before, one form of the error ended partway through Exa's reply and the other didn't say where to get a key.
-- A filtered keyless Exa search that hits the rate limit is no longer sent again without its filters. That second search drew on the same limit, and it dropped the filters.
+- Keyless Exa search waits and tries again when Exa's free endpoint refuses a search for coming too soon after the last ones. Exa says how long to wait, about a second; the search is sent again after that wait, up to twice. Before, the search failed at once, so a `web_search` call with several queries lost most of them. A refusal that asks for a longer wait, such as the daily limit, still fails at once. The rate-limit error now says where to get an Exa key, and a filtered search that hits the limit is no longer retried without its filters. Thanks to [@vermakhushboo](https://github.com/vermakhushboo) for [PR #781](https://github.com/nicobailon/pi-web-access/pull/781).
+- An AnySearch result without a snippet no longer fails the whole search; a missing or empty snippet is read as empty text. Thanks to [@w21180239](https://github.com/w21180239) for reporting [#777](https://github.com/nicobailon/pi-web-access/issues/777) and fixing it in [PR #778](https://github.com/nicobailon/pi-web-access/pull/778).
+- `linkedom`, the HTML parser `fetch_content` and DuckDuckGo search use, is updated from 0.16 to 0.18.15. It pulls in `css-what` 8.1.0, which fixes [GHSA-4x64-245j-54h4](https://github.com/advisories/GHSA-4x64-245j-54h4), [GHSA-2xp8-p559-r942](https://github.com/advisories/GHSA-2xp8-p559-r942) and [GHSA-9j36-46c5-8qff](https://github.com/advisories/GHSA-9j36-46c5-8qff), so `npm audit` no longer reports them. pi-web-access only runs its own fixed CSS selectors, never ones taken from a fetched page, and page extraction gives the same results as before. Thanks to [@ismailcetinkaya322-cyber](https://github.com/ismailcetinkaya322-cyber) for [issue #776](https://github.com/nicobailon/pi-web-access/issues/776).
 
 ## [0.49.0] - 2026-12-16
 
