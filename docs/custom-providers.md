@@ -46,7 +46,7 @@ A name may contain lowercase letters, digits and `-`, and cannot be `auto`, `all
 
 ## Recipes
 
-Each recipe below was written from the built-in provider it replaces. Merge the `customSearchProviders` entry into your `web-search.json` and set the environment variable, or replace the `apiKey` value with the key itself.
+Recipes for removed built-ins were written from the provider they replace; the others follow the service's API reference. Merge the `customSearchProviders` entry into your `web-search.json` and set the environment variable, or replace the `apiKey` value with the key itself.
 
 The recipes send only the query (and a result count where the API takes one). Domain filters are applied to the returned URLs, as for every custom provider, and recency is not sent. What the built-in versions did differently:
 
