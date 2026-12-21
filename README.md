@@ -827,6 +827,23 @@ Without an explicit `$` or `!` source, `OPENAI_API_KEY`, `BRAVE_API_KEY`, `PARAL
 
 `searchRouting.fallbackOn` can also list `"off-topic"` to move on when a provider's answer and results have nothing to do with the query, as judged by the classifier model named in `searchRouting.offTopicModel` (`"cloudflare-workers-ai/@cf/cloudflare/clef"`, `"typesafe/jev-latest"`, or `"cloudflare-workers-ai/typesafe/jev-1.14.0"`, with Pi's credentials for that provider); the query, answer and result snippets are sent to that provider on every routed search that returns something. If the check fails, the response is kept. It works only in Pi, not over MCP. [docs/offtopic-judge.md](docs/offtopic-judge.md) has the measurements.
 
+### "Blocked internal address" errors
+
+Before `fetch_content` sends a request, it looks up the hostname with your system's resolver and refuses private and reserved addresses, so a page or a redirect can't reach your router or other machines on your network. The check runs for every web URL, GitHub links included, so a working `gh` login doesn't get past it.
+
+Some VPNs, DNS filters and proxy apps answer public hostnames with private addresses, for example `github.com` as `10.0.0.24`. Then every page fails with `Blocked internal address for <host>: <address>`. To confirm, compare what Node sees with what a public resolver returns:
+
+```bash
+node -e "require('dns').lookup('docs.python.org', { all: true }, (e, a) => console.log(e ?? a))"
+nslookup docs.python.org 1.1.1.1
+```
+
+If Node gets a private address and the public resolver doesn't, something on your machine or network is rewriting the answer. Ways to fix it, safest first:
+
+- **Change the resolver.** Turn off the VPN or filter feature that rewrites DNS, or set its DNS to a public resolver. Public hosts then resolve normally and no exception is needed.
+- **Allow only the rewritten range.** Add the narrowest range that covers the addresses you see, such as `"ssrf": { "allowRanges": ["10.0.0.0/24"] }`. Every address in that range becomes reachable, including literal URLs like `http://10.0.0.1/` and redirects to them, and the setting applies to every request the extension makes. Don't use it when that range is also a real network you're on; many home routers use `10.0.0.0/24`.
+- **Let a proxy look up names.** If you already send traffic through a proxy that resolves hostnames itself, set it as `proxy` and turn on `ssrf.trustEnvProxy`. The proxy then decides where each hostname goes; localhost and literal private addresses stay blocked. Don't set `HTTPS_PROXY` only to skip the check.
+
 ### Retrieval-only mode
 
 Turn this on when a session should search the web and read pages but never have this extension call an AI model for it. A typical case is a sub-agent whose model budget belongs to the session that launched it: it can still search and fetch, but nothing here spends tokens on summaries, answers or video transcription on its behalf. Search providers that return results, such as Exa, Brave or SearXNG, and plain page, PDF and GitHub fetching keep working.
