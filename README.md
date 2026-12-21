@@ -378,6 +378,8 @@ Pull request and issue URLs are rendered as one priority-ordered markdown docume
 
 `fetch_content` uses `gh pr view` or `gh issue view` first with prompts disabled. It retries with a smaller field set when an older `gh` does not know a requested field. Public unauthenticated REST is used as a bounded fallback under the same `fetchContent.domainPolicy` and SSRF rules; REST cannot include checks. Set `githubPrIssue.enabled` to `false` to skip PR/issue specialization and keep normal HTTP extraction.
 
+The SSRF check runs before any of this, so a `Blocked internal address` error on a GitHub URL comes from your DNS answers, not from `gh`; see ["Blocked internal address" errors](#blocked-internal-address-errors).
+
 ### YouTube videos
 
 YouTube URLs are processed via Gemini for full video understanding — visual descriptions, transcripts with timestamps, and chapter markers. Pass a `prompt` to ask specific questions about the video. Results include the video thumbnail so the agent gets visual context alongside the transcript.
