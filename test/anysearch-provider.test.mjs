@@ -87,6 +87,36 @@ test("AnySearch accepts missing or null result content", async () => {
 	assert.match(JSON.parse(invalidChild.stdout.trim()).error, /expected data\.results\[0\]\.content string/);
 });
 
+test("AnySearch accepts missing or null result snippet", async () => {
+	const home = await createHome({});
+	const child = runChild(`
+		globalThis.fetch = async () => new Response(JSON.stringify({ code: 0, data: { results: [
+			{ title: "Missing snippet", url: "https://example.com/missing", content: "page body" },
+			{ title: "Null snippet", url: "https://example.com/null", snippet: null },
+			{ title: "Full snippet", url: "https://example.com/full", snippet: "full snippet" },
+		], metadata: {} } }), { status: 200 });
+		const { searchWithAnySearch } = await import(${JSON.stringify(anysearchModuleUrl)});
+		console.log(JSON.stringify(await searchWithAnySearch("partial snippet")));
+	`, { PI_CODING_AGENT_DIR: home });
+	assert.equal(child.status, 0, child.stderr);
+	const output = JSON.parse(child.stdout.trim());
+	assert.deepEqual(output.results, [
+		{ title: "Missing snippet", url: "https://example.com/missing", snippet: "" },
+		{ title: "Null snippet", url: "https://example.com/null", snippet: "" },
+		{ title: "Full snippet", url: "https://example.com/full", snippet: "full snippet" },
+	]);
+	const invalidChild = runChild(`
+		globalThis.fetch = async () => new Response(JSON.stringify({ code: 0, data: { results: [
+			{ title: "Invalid snippet", url: "https://example.com/invalid", snippet: 123, content: "page body" },
+		], metadata: {} } }), { status: 200 });
+		const { searchWithAnySearch } = await import(${JSON.stringify(anysearchModuleUrl)});
+		try { await searchWithAnySearch("invalid snippet"); console.log(JSON.stringify({ ok: true })); }
+		catch (error) { console.log(JSON.stringify({ ok: false, error: String(error) })); }
+	`, { PI_CODING_AGENT_DIR: home });
+	assert.equal(invalidChild.status, 0, invalidChild.stderr);
+	assert.match(JSON.parse(invalidChild.stdout.trim()).error, /expected data\.results\[0\]\.snippet string/);
+});
+
 test("AnySearch sends keyed auth and resolves command credentials lazily", async () => {
 	const marker = join(await mkdtemp(join(tmpdir(), "pi-web-access-anysearch-marker-")), "ran");
 	const home = await createHome({ anysearchApiKey: `!touch ${marker} && printf anysearch-command-key` });
