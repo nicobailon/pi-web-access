@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- The README explains `Blocked internal address` errors on networks whose VPN or DNS filter answers public hostnames with private addresses: how to confirm it, and the safe ways to fix it, from changing the resolver to allowing only the rewritten range. Thanks to [@Zarakoz](https://github.com/Zarakoz) for reporting [#782](https://github.com/nicobailon/pi-web-access/issues/782).
+
 ## [0.49.0] - 2026-12-16
 
 ### Highlights
