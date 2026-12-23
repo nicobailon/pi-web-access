@@ -50,6 +50,8 @@ after(async () => {
 });
 
 const { answerFromPage } = await import("../page-query.ts");
+const { generateSummaryDraft } = await import("../summary-review.ts");
+const { rewriteSearchQuery } = await import("../query-rewrite.ts");
 
 // A custom entry that forces adaptive thinking but does not map "off" to null.
 const customModel = id => ({
@@ -93,4 +95,38 @@ test("answer mode does not retry a 400 about something else", async () => {
 test("answer mode keeps thinking off for an adaptive model that can disable it", async () => {
 	await ask(contextFor("optional-model"));
 	assert.deepEqual(sentThinking(), [["disabled", undefined]]);
+});
+
+const summarize = (ctx, selector) => generateSummaryDraft(
+	[{ query: "q", answer: "Answer.", results: [], error: null, provider: "p" }],
+	ctx,
+	undefined,
+	selector,
+	undefined,
+	undefined,
+	undefined,
+	undefined,
+	{ preferredFallback: false },
+);
+const rewrite = (ctx, selector) => rewriteSearchQuery("q", ctx, new AbortController().signal, selector);
+
+test("summaries and query rewrites retry when no thinking level is configured", async () => {
+	const summary = await summarize(contextFor("required-model"), "proxy/required-model");
+	assert.equal(summary.meta.fallbackUsed, false, summary.meta.fallbackReason);
+	assert.deepEqual(sentThinking(), [["disabled", undefined], ["adaptive", "low"]]);
+
+	assert.equal(await rewrite(contextFor("required-model"), "proxy/required-model"), "Answer.");
+	assert.deepEqual(sentThinking(), [["disabled", undefined], ["adaptive", "low"]]);
+});
+
+test("a configured thinking level is sent as is", async () => {
+	const summary = await summarize(contextFor("required-model"), "proxy/required-model:off");
+	assert.equal(summary.meta.fallbackUsed, true);
+	assert.deepEqual(sentThinking(), [["disabled", undefined]]);
+
+	await assert.rejects(rewrite(contextFor("required-model"), "proxy/required-model:off"));
+	assert.deepEqual(sentThinking(), [["disabled", undefined]]);
+
+	await rewrite(contextFor("required-model"), "proxy/required-model:high");
+	assert.deepEqual(sentThinking(), [["adaptive", "high"]]);
 });

@@ -449,7 +449,7 @@ export async function generateSummaryDraft(
 				};
 				checkSummaryDeadline();
 				const completion = usesRegistryStreamSimple
-					? registry.streamSimple(model, { messages: [userMessage] }, simpleOptions).result()
+					? completeWithRequiredThinking(registry, model, { messages: [userMessage] }, simpleOptions, thinkingLevel)
 					: thinkingLevel !== undefined && !customCompleteFn && !usesRegistryComplete
 						? piAiCompat!.completeSimple(model, { messages: [userMessage] }, { apiKey, headers, ...simpleOptions })
 						: completeFn!(model, { messages: [userMessage] }, completionOptions);
