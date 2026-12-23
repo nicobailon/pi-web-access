@@ -1,6 +1,6 @@
 import type { ModelThinkingLevel, ThinkingLevel } from "@earendil-works/pi-ai";
 import type { complete } from "@earendil-works/pi-ai/compat";
-import type { Api, Message, Model } from "@earendil-works/pi-ai";
+import type { Api, Message, Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { findModelWithProviderRouting, isModelInScope, resolveHelperModelSelector, SUMMARY_THINKING_LEVELS, type SummaryThinkingLevel } from "./summary-model-scope.ts";
 import type { QueryResultData } from "./storage.ts";
@@ -225,6 +225,26 @@ export function resolveThinkingLevel(model: Model<Api>, requested?: SummaryThink
 	const higher = SUMMARY_THINKING_LEVELS.slice(index).find(level => available.includes(level));
 	const lower = SUMMARY_THINKING_LEVELS.slice(0, index).reverse().find(level => available.includes(level));
 	return higher ?? lower ?? available[0] ?? "off";
+}
+
+// A model that can't disable thinking says so with thinkingLevelMap.off = null, but a custom entry may only set
+// compat.forceAdaptiveThinking, which optional-thinking models set too. So when the provider refuses a request
+// that asked for no thinking, send it once more at the model's lowest level. A configured level, "off"
+// included, is never retried.
+export async function completeWithRequiredThinking(
+	registry: SummaryGenerationContext["modelRegistry"],
+	model: Model<Api>,
+	context: Parameters<CompleteFunction>[1],
+	options: SimpleStreamOptions,
+	configuredLevel?: SummaryThinkingLevel,
+) {
+	const response = await registry.streamSimple(model, context, options).result();
+	const compat = model.compat as { forceAdaptiveThinking?: boolean } | undefined;
+	if (configuredLevel || options.reasoning || !compat?.forceAdaptiveThinking || response.stopReason !== "error" || !/^400\b.*thinking/is.test(response.errorMessage ?? "")) {
+		return response;
+	}
+	const reasoning = resolveThinkingLevel({ ...model, thinkingLevelMap: { ...model.thinkingLevelMap, off: null } }, "off") as ThinkingLevel;
+	return registry.streamSimple(model, context, { ...options, reasoning }).result();
 }
 
 async function resolveSummaryModelCandidates(
