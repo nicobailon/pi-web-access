@@ -26,7 +26,9 @@ function createFixture(home, profile, rows = [], options = {}) {
 			? browser === "Edge"
 				? join(home, "AppData", "Local", "Microsoft", "Edge", "User Data")
 				: join(home, "AppData", "Local", "Google", "Chrome", "User Data")
-		: browser === "Chromium" ? join(home, ".config", "chromium") : join(home, ".config", "google-chrome");
+		: browser === "Chromium"
+			? join(home, ".config", "chromium")
+			: browser === "Helium" ? join(home, ".config", "net.imput.helium") : join(home, ".config", "google-chrome");
 	const dbPath = networkCookies ? join(base, profile, "Network", "Cookies") : join(base, profile, "Cookies");
 	mkdirSync(dirname(dbPath), { recursive: true });
 	execFileSync(python, ["-c", `
@@ -176,6 +178,7 @@ test("auto-discovery finds a non-default Chromium profile", (t) => {
 for (const scenario of [
 	{ browser: "Chrome", id: "chrome", folder: "Chrome Keys", entry: "Chrome Safe Storage" },
 	{ browser: "Chromium", id: "chromium", folder: "Chromium Keys", entry: "Chromium Safe Storage" },
+	{ browser: "Helium", id: "helium", folder: "Chromium Keys", entry: "Chromium Safe Storage" },
 ]) {
 	test(`KDE ${scenario.browser} decrypts v11 cookies with the KWallet safe-storage password`, (t) => {
 		skipWithoutPython(t);

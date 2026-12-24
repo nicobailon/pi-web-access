@@ -78,6 +78,9 @@ const MACOS_BROWSER_CONFIGS: BrowserConfig[] = [
 const LINUX_BROWSER_CONFIGS: BrowserConfig[] = [
 	{ id: "chromium", name: "Chromium", baseDir: ".config/chromium", secretToolApp: "chromium", kwalletFolder: "Chromium Keys", kwalletEntry: "Chromium Safe Storage" },
 	{ id: "chrome", name: "Chrome", baseDir: ".config/google-chrome", secretToolApp: "chrome", kwalletFolder: "Chrome Keys", kwalletEntry: "Chrome Safe Storage" },
+	// Helium keeps its profile in .config/net.imput.helium and stores its cookie
+	// key under Chromium's names, so it reuses the same KWallet entry.
+	{ id: "helium", name: "Helium", baseDir: ".config/net.imput.helium", secretToolApp: "helium", kwalletFolder: "Chromium Keys", kwalletEntry: "Chromium Safe Storage" },
 ];
 
 const WINDOWS_BROWSER_CONFIGS: BrowserConfig[] = [
