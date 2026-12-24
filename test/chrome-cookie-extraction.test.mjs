@@ -670,3 +670,26 @@ test("unavailable SQLite backends produce actionable sanitized diagnostics", (t)
 	rmSync(home, { recursive: true, force: true });
 	rmSync(bin, { recursive: true, force: true });
 });
+
+test("Linux profile with store and basic cookies decrypts with both keys", (t) => {
+	skipWithoutPython(t);
+	const home = mkdtempSync(join(tmpdir(), "pi-cookie-mixed-keys-"));
+	const bin = mkdtempSync(join(tmpdir(), "pi-cookie-mixed-keys-bin-"));
+	const host = ".google.com";
+	const storePassword = "synthetic-kwallet-password";
+	createFixture(home, "Default", [
+		["__Secure-1PSID", "", host, `hex:${encryptLinuxCookie("one", storePassword, "v11", host)}`, 1],
+		["__Secure-1PSIDTS", "", host, `hex:${encryptLinuxCookie("two", "peanuts", "v10", host)}`, 2],
+	], { browser: "Helium", targetPlatform: "linux" });
+	const env = makeEnvironment(home, bin, {
+		XDG_CURRENT_DESKTOP: "KDE",
+		KWALLET_PASSWORD: storePassword,
+		...writeFailPasswordCommand(bin, join(home, "secret-count"), "linux"),
+		...writeKWalletCommand(bin, join(home, "kwallet-count")),
+	});
+	const options = "{ browser: 'helium', profile: 'Default', requiredCookies: ['__Secure-1PSID', '__Secure-1PSIDTS'] }";
+	const result = runCookies(home, env, options, "linux");
+	assert.deepEqual(result.result.cookies, { "__Secure-1PSID": "one", "__Secure-1PSIDTS": "two" });
+	rmSync(home, { recursive: true, force: true });
+	rmSync(bin, { recursive: true, force: true });
+});
