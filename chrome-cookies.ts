@@ -497,7 +497,12 @@ function readBrowserPasswords(config: BrowserConfig, currentPlatform: typeof pro
 			: Promise.resolve({ value: null, cacheable: false });
 	const passwordPromise = passwordResult.then(({ cacheable, ...password }) => {
 		if (!cacheable) browserPasswordCache.delete(cacheKey);
-		return [password];
+		const passwords = [password];
+		// A browser started with --password-store=basic encrypts cookies with the shared
+		// Chromium key instead of the password store. Keep that key as a last resort so
+		// those cookies still decrypt when a password store value is also available.
+		if (currentPlatform === "linux" && password.value !== "peanuts") passwords.push({ value: "peanuts" });
+		return passwords;
 	}, (error) => {
 		browserPasswordCache.delete(cacheKey);
 		throw error;
