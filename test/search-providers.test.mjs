@@ -1497,7 +1497,7 @@ test("OpenAI search uses configured model with selected registry auth", async ()
 	assert.equal(output.selectedModel, "gpt-5.10");
 });
 
-test("OpenAI search picks the newest Luna model from the registry", async () => {
+test("OpenAI search prefers the newest general-purpose Luna and falls back to variants", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-openai-luna-"));
 	const child = runChild(`
 		let capturedBody = null;
@@ -1511,8 +1511,7 @@ test("OpenAI search picks the newest Luna model from the registry", async () => 
 			}), { status: 200, headers: { "content-type": "application/json" } });
 		};
 
-		// The ChatGPT subscription model list as Pi 1.0.4 registers it.
-		const models = ["gpt-5.5", "gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-astra", "gpt-6-luna", "gpt-6-sol", "gpt-6.1-sol"]
+		const models = ["gpt-5.5", "gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-astra", "gpt-6-luna", "gpt-6-luna-healthcare", "gpt-6-sol", "gpt-6.1-sol"]
 			.map((id) => ({ provider: "openai-codex", id }));
 		const ctx = {
 			modelRegistry: {
@@ -1523,7 +1522,10 @@ test("OpenAI search picks the newest Luna model from the registry", async () => 
 
 		const { searchWithOpenAI } = await import(${JSON.stringify(openaiModuleUrl)});
 		await searchWithOpenAI("luna docs", { numResults: 1 }, ctx);
-		console.log(JSON.stringify({ requestModel: capturedBody.model }));
+		const preferred = capturedBody.model;
+		ctx.modelRegistry.getAll = () => models.filter(({ id }) => !id.endsWith("-luna"));
+		await searchWithOpenAI("luna docs", { numResults: 1 }, ctx);
+		console.log(JSON.stringify({ preferred, fallback: capturedBody.model }));
 	`, {
 		HOME: home,
 		USERPROFILE: home,
@@ -1531,7 +1533,10 @@ test("OpenAI search picks the newest Luna model from the registry", async () => 
 	});
 
 	assert.equal(child.status, 0, child.stderr);
-	assert.equal(JSON.parse(child.stdout.trim()).requestModel, "gpt-6-luna");
+	assert.deepEqual(JSON.parse(child.stdout.trim()), {
+		preferred: "gpt-6-luna",
+		fallback: "gpt-6-luna-healthcare",
+	});
 });
 
 test("OpenAI search honors configured provider priority", async () => {
