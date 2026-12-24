@@ -78,6 +78,9 @@ const MACOS_BROWSER_CONFIGS: BrowserConfig[] = [
 const LINUX_BROWSER_CONFIGS: BrowserConfig[] = [
 	{ id: "chromium", name: "Chromium", baseDir: ".config/chromium", secretToolApp: "chromium", kwalletFolder: "Chromium Keys", kwalletEntry: "Chromium Safe Storage" },
 	{ id: "chrome", name: "Chrome", baseDir: ".config/google-chrome", secretToolApp: "chrome", kwalletFolder: "Chrome Keys", kwalletEntry: "Chrome Safe Storage" },
+	// Helium keeps its profile in .config/net.imput.helium and stores its cookie
+	// key under Chromium's names, so it reuses the same KWallet entry.
+	{ id: "helium", name: "Helium", baseDir: ".config/net.imput.helium", secretToolApp: "helium", kwalletFolder: "Chromium Keys", kwalletEntry: "Chromium Safe Storage" },
 ];
 
 const WINDOWS_BROWSER_CONFIGS: BrowserConfig[] = [
@@ -494,7 +497,12 @@ function readBrowserPasswords(config: BrowserConfig, currentPlatform: typeof pro
 			: Promise.resolve({ value: null, cacheable: false });
 	const passwordPromise = passwordResult.then(({ cacheable, ...password }) => {
 		if (!cacheable) browserPasswordCache.delete(cacheKey);
-		return [password];
+		const passwords = [password];
+		// A browser started with --password-store=basic encrypts cookies with the shared
+		// Chromium key instead of the password store. Keep that key as a last resort so
+		// those cookies still decrypt when a password store value is also available.
+		if (currentPlatform === "linux" && password.value !== "peanuts") passwords.push({ value: "peanuts" });
+		return passwords;
 	}, (error) => {
 		browserPasswordCache.delete(cacheKey);
 		throw error;
