@@ -555,3 +555,13 @@ test("get_search_content explains how to retry a JSON-encoded findText array", a
 	assert.equal(literal.details.matchCount, 1);
 	assert.doesNotMatch(literal.content[0].text, /no matches/i);
 });
+
+test("get_search_content draws its header while arguments are still streaming", () => {
+	const tool = getContentTool();
+	const theme = { bold: (text) => text, fg: (_color, text) => text };
+	const header = (args) => tool.renderCall(args, theme).render(80).join("\n").trim();
+
+	assert.equal(header({}), "get_content");
+	assert.equal(header({ offset: 10 }), "get_content offset=10");
+	assert.equal(header({ responseId: "abcdefgh-1234" }), "get_content abcdefgh");
+});
