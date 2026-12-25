@@ -62,6 +62,7 @@ import { isSearXNGAvailable } from "./searxng.ts";
 import { isDegoogAvailable } from "./degoog.ts";
 import { isDuckDuckGoAvailable } from "./duckduckgo.ts";
 import { isAnySearchAvailable } from "./anysearch.ts";
+import { isAteveAvailable } from "./ateve.ts";
 import { isXaiSearchAvailable } from "./xai-search.ts";
 import { isMistralAvailable } from "./mistral-search.ts";
 import { isKimiSearchAvailable } from "./kimi-search.ts";
@@ -354,6 +355,7 @@ async function getProviderAvailability(ctx: ExtensionContext): Promise<ProviderA
 		gemini: geminiApiAvail || !!geminiWebAvail,
 		kimi: allowedProviders.has("kimi") && await isKimiSearchAvailable(ctx),
 		anysearch: allowedProviders.has("anysearch") && isAnySearchAvailable(),
+		ateve: allowedProviders.has("ateve") && isAteveAvailable(),
 		xai: allowedProviders.has("xai") && await isXaiSearchAvailable(ctx),
 		mistral: allowedProviders.has("mistral") && isMistralAvailable(),
 		baizhi: allowedProviders.has("baizhi") && isBaizhiAvailable(),
