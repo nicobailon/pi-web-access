@@ -2247,7 +2247,7 @@ export default function (pi: ExtensionAPI) {
 
 		renderCall(args, theme) {
 			const { responseId, query, queryIndex, url, urlIndex, offset, findText } = args as {
-				responseId: string;
+				responseId?: string;
 				query?: string;
 				queryIndex?: number;
 				url?: string;
@@ -2265,7 +2265,7 @@ export default function (pi: ExtensionAPI) {
 				const queries = Array.isArray(findText) ? findText : [findText];
 				target += `${target ? " · " : ""}find ${queries.length}`;
 			}
-			return new Text(theme.fg("toolTitle", theme.bold("get_content ")) + theme.fg("accent", target || responseId.slice(0, 8)), 0, 0);
+			return new Text(theme.fg("toolTitle", theme.bold("get_content ")) + theme.fg("accent", target || (typeof responseId === "string" ? responseId.slice(0, 8) : "")), 0, 0);
 		},
 
 		renderResult(result, { expanded }, theme) {
