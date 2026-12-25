@@ -156,6 +156,20 @@ test("fetchContent.curl uses the configured proxy, and an empty per-call proxy c
 	assert.equal(direct.calls[0].proxy, "", JSON.stringify(direct.calls[0]));
 });
 
+test("proxy transport uses the configured proxyCurl command", async () => {
+	const proxy = "http://127.0.0.1:1";
+	const output = await runExtract({ proxy, proxyCurl: curlCommand }, {
+		options: { mode: "raw" },
+		configuredProxyScope: true,
+		env: { NO_PROXY: "", no_proxy: "" },
+	});
+	assert.equal(output.result.error, null);
+	assert.equal(output.result.content, "curl body");
+	assert.deepEqual(output.nodeFetches, []);
+	assert.equal(output.calls.length, 1);
+	assert.equal(output.calls[0].proxy, `${proxy}/`);
+});
+
 test("a curl download that fails partway is an error, not a short page", async () => {
 	const output = await runExtract({ fetchContent: { curl: curlCommand } }, {
 		options: { mode: "raw" },

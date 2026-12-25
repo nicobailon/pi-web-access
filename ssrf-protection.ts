@@ -1,7 +1,7 @@
 import { lookup as dnsLookup } from "node:dns/promises";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import net from "node:net";
-import { getActiveProxy, getWebSearchConfigPath, hasScopedProxyDecision, isProxyBypassedUrl, loadConfiguredProxy, normalizeProxyUrl } from "./utils.ts";
+import { getActiveProxy, getWebSearchConfigPath, hasScopedProxyDecision, isProxyBypassedUrl, loadConfiguredProxy, normalizeProxyUrl, parseCurlCommand } from "./utils.ts";
 
 const DEFAULT_MAX_REDIRECTS = 5;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
@@ -106,13 +106,7 @@ export function loadConfiguredFetchContentUserAgent(): string | undefined {
 
 /** fetchContent.curl as an executable plus leading arguments, or null to use Node's fetch. */
 export function loadFetchContentCurl(): string[] | null {
-	const curl = loadFetchContentConfig()?.curl;
-	if (curl === undefined || curl === null) return null;
-	const command: unknown[] | null = typeof curl === "string" ? [curl] : Array.isArray(curl) ? curl : null;
-	if (!command || command.length === 0 || command.some((part) => typeof part !== "string" || part.trim().length === 0 || part.includes("\0"))) {
-		throw new Error(`fetchContent.curl in ${WEB_SEARCH_CONFIG_PATH} must be a command name or path, or a non-empty array of a command and its arguments`);
-	}
-	return command.map((part) => (part as string).trim());
+	return parseCurlCommand(loadFetchContentConfig()?.curl, `fetchContent.curl in ${WEB_SEARCH_CONFIG_PATH}`);
 }
 
 export function loadFetchContentDomainPolicy(): DomainPolicy {
