@@ -298,6 +298,7 @@ export function startCuratorServer(
 		if (provider === "gemini") return availableProviders.gemini;
 		if (provider === "kimi") return availableProviders.kimi;
 		if (provider === "anysearch") return availableProviders.anysearch;
+		if (provider === "ateve") return availableProviders.ateve;
 		if (provider === "xai") return availableProviders.xai;
 		if (provider === "mistral") return availableProviders.mistral;
 		if (provider === "you") return availableProviders.you;

@@ -37,6 +37,7 @@ function buildProviderButtons(
 		{ value: "gemini", label: "Gemini", available: available.gemini },
 		{ value: "kimi", label: "Kimi", available: available.kimi },
 		{ value: "anysearch", label: "AnySearch", available: available.anysearch },
+		{ value: "ateve", label: "Ateve", available: available.ateve },
 		{ value: "xai", label: "xAI", available: available.xai },
 		{ value: "mistral", label: "Mistral", available: available.mistral },
 		{ value: "you", label: "You.com", available: available.you },
@@ -687,6 +688,11 @@ main {
   color: #f9c74f;
   background: rgba(249, 199, 79, 0.14);
   border-color: rgba(249, 199, 79, 0.3);
+}
+.provider-tag.provider-ateve {
+  color: #6ee7b7;
+  background: rgba(110, 231, 183, 0.14);
+  border-color: rgba(110, 231, 183, 0.3);
 }
 .provider-tag.provider-xai {
   color: #c4b5fd;
@@ -1462,7 +1468,7 @@ const SCRIPT = `(function() {
   var token = DATA.sessionToken;
   var timeoutSec = DATA.timeout;
   var queries = Array.isArray(DATA.queries) ? DATA.queries : [];
-  var providers = ["auto", "all", "openai", "exa", "brave", "parallel", "parallel-mcp", "tinyfish", "searchinfinity", "querit", "tavily", "firecrawl", "jina", "kagi", "bocha", "ollama", "searxng", "degoog", "duckduckgo", "perplexity", "gemini", "kimi", "anysearch", "xai", "mistral", "valyu", "baizhi", "you", "zai", "keenable", "ceramic", "deepseek", "linkup", "ninerouter", "cloudflare", "tabstack"];
+  var providers = ["auto", "all", "openai", "exa", "brave", "parallel", "parallel-mcp", "tinyfish", "searchinfinity", "querit", "tavily", "firecrawl", "jina", "kagi", "bocha", "ollama", "searxng", "degoog", "duckduckgo", "perplexity", "gemini", "kimi", "anysearch", "ateve", "xai", "mistral", "valyu", "baizhi", "you", "zai", "keenable", "ceramic", "deepseek", "linkup", "ninerouter", "cloudflare", "tabstack"];
   var availProviders = DATA.availableProviders && typeof DATA.availableProviders === "object" ? DATA.availableProviders : {};
   // Custom provider names come from config; they are selectable like built-ins and labeled with their name.
   var customProviders = Array.isArray(availProviders.customProviders) ? availProviders.customProviders : [];
@@ -1692,6 +1698,7 @@ const SCRIPT = `(function() {
     if (provider === "gemini") return "Gemini";
     if (provider === "kimi") return "Kimi";
     if (provider === "anysearch") return "AnySearch";
+    if (provider === "ateve") return "Ateve";
     if (provider === "xai") return "xAI";
     if (provider === "mistral") return "Mistral";
     if (provider === "you") return "You.com";

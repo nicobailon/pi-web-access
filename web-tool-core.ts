@@ -54,6 +54,8 @@ export const WEB_SEARCH_CONFIG_PATH = getWebSearchConfigPath();
 
 export interface WebSearchConfig {
 	anysearchApiKey?: unknown;
+	ateveApiKey?: unknown;
+	ateveBaseUrl?: unknown;
 	brightdataApiKey?: unknown;
 	kagiApiKey?: unknown;
 	ollamaApiKey?: unknown;

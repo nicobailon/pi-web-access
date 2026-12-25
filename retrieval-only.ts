@@ -24,7 +24,7 @@ export const SEARCH_PROVIDER_KINDS = {
 	searchinfinity: "retrieval", querit: "retrieval", tavily: "retrieval", you: "retrieval",
 	firecrawl: "retrieval", jina: "retrieval", searxng: "retrieval", degoog: "retrieval",
 	duckduckgo: "retrieval", perplexity: "retrieval", kimi: "retrieval", exa: "retrieval",
-	kagi: "retrieval", ollama: "retrieval", anysearch: "retrieval", valyu: "retrieval",
+	kagi: "retrieval", ollama: "retrieval", anysearch: "retrieval", ateve: "retrieval", valyu: "retrieval",
 	bocha: "retrieval", baizhi: "retrieval", zai: "retrieval", keenable: "retrieval",
 	ceramic: "retrieval", deepseek: "retrieval", linkup: "retrieval", ninerouter: "retrieval",
 	cloudflare: "retrieval",
