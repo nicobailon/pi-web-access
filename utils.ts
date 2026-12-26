@@ -335,8 +335,17 @@ function redactProxyUrl(value: string): string {
 	return parsed.toString();
 }
 
-function loadProxyConfig(): { proxy: string | null; locked: boolean } {
-	let config: { proxy?: unknown; lockProxy?: unknown } = {};
+export function parseCurlCommand(curl: unknown, label: string): string[] | null {
+	if (curl === undefined || curl === null) return null;
+	const command: unknown[] | null = typeof curl === "string" ? [curl] : Array.isArray(curl) ? curl : null;
+	if (!command || command.length === 0 || command.some((part) => typeof part !== "string" || part.trim().length === 0 || part.includes("\0"))) {
+		throw new Error(`${label} must be a command name or path, or a non-empty array of a command and its arguments`);
+	}
+	return command.map((part) => (part as string).trim());
+}
+
+function readProxyConfig() {
+	let config: { proxy?: unknown; lockProxy?: unknown; proxyCurl?: unknown } = {};
 	const path = getWebSearchConfigPath();
 	if (existsSync(path)) {
 		let raw: unknown;
@@ -348,6 +357,12 @@ function loadProxyConfig(): { proxy: string | null; locked: boolean } {
 		}
 		if (raw && typeof raw === "object" && !Array.isArray(raw)) config = raw as typeof config;
 	}
+	return config;
+}
+
+function loadProxyConfig(): { proxy: string | null; locked: boolean } {
+	const path = getWebSearchConfigPath();
+	const config = readProxyConfig();
 	if (config.lockProxy !== undefined && typeof config.lockProxy !== "boolean") throw new Error(`lockProxy in ${path} must be true or false`);
 	const locked = config.lockProxy === true;
 	const proxy = config.proxy === undefined ? null : normalizeProxyUrl(config.proxy, `proxy in ${path}`);
@@ -452,7 +467,12 @@ export function installGlobalProxyFetch(): void {
 			).arrayBuffer());
 			init = { ...init, method: request.method, headers: request.headers, body, signal: request.signal, redirect: request.redirect };
 		}
-		return fetchViaCurl(url, init ?? {}, { command: ["curl"], proxy });
+		const command = parseCurlCommand(readProxyConfig().proxyCurl, `proxyCurl in ${getWebSearchConfigPath()}`);
+		return fetchViaCurl(url, init ?? {}, {
+			command: command ?? ["curl"],
+			proxy,
+			notFound: command ? `proxyCurl command not found: ${command[0]}` : undefined,
+		});
 	});
 	wrapped.__piWebAccessSharedProxyFetch = true;
 	// On top of a pre-fix wrapper, also carry its marker so that copy stops wrapping again.

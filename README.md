@@ -468,6 +468,8 @@ The config-level `proxy` applies only to requests made by this extension's tools
 
 A tool call can override the config-level `proxy` with `""` or another proxy. Set `"lockProxy": true` to make the configured proxy the only route, for example when the proxy injects real API keys and the extension holds placeholders. Then a call that omits `proxy` or passes the same URL uses the configured proxy, and a call that passes `""` or a different proxy fails before any request is sent, with a message telling the caller to omit `proxy`. `lockProxy` without a configured `proxy` fails every call rather than connecting directly. It covers this extension's tools only, not other network access in the process.
 
+Set `proxyCurl` in `web-search.json` to choose the proxy transport's curl command. It accepts an executable name or path, or an array with the executable followed by its arguments. The default is `curl` on `PATH`. Page fetches that already use `fetchContent.curl` continue to use that command.
+
 ```jsonc
 // ~/.pi/agent/web-search.json — global proxy for all tools
 {
