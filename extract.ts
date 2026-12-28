@@ -100,7 +100,8 @@ async function parsePage(text: string): Promise<Document> {
 	const findElement = (nodes: Iterable<ChildNode>, name: string) =>
 		[...nodes].find((node) => (node as Element).localName === name) as Element | undefined;
 	const written = findElement(topLevel, "html");
-	if (written && (findElement(written.childNodes, "body") || findElement(written.childNodes, "frameset"))) return document;
+	if (written && findElement(written.childNodes, "frameset")) return document;
+	if (written && findElement(written.childNodes, "head") && findElement(written.childNodes, "body")) return document;
 
 	const html = document.createElement("html");
 	const head = document.createElement("head");

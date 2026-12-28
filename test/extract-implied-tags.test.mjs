@@ -49,6 +49,7 @@ test("a page that omits html, head or body tags extracts like the page that has 
 		"head only": `<!DOCTYPE html><head>${headContent}</head>${nested}`,
 		"html and head": `<!DOCTYPE html><html><head>${headContent}</head>${nested}</html>`,
 		"body only": `<!DOCTYPE html>${headContent}<body>${nested}</body>`,
+		"html and body": `<!DOCTYPE html><html>${headContent}<body>${nested}</body></html>`,
 		"head not closed": `<!DOCTYPE html><html><head>${headContent}<body>${nested}</body></html>`,
 		"text before the first element": `<!DOCTYPE html>${headContent}Written by Ada. ${nested}`,
 	});
