@@ -4,7 +4,9 @@ import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { runToolCall } from "@earendil-works/pi-agent-core";
 
+import initializeExtension from "../index.ts";
 import { parseStringifiedArrays } from "../tool-arguments.ts";
 
 const indexUrl = new URL("../index.ts", import.meta.url).href;
@@ -35,4 +37,25 @@ test("web_search repairs stringified queries but leaves the provider string for 
 	});
 	assert.equal(result.status, 0, result.stderr);
 	assert.deepEqual(JSON.parse(result.stdout.trim().split("\n").pop()), { provider: '["parallel-mcp"]', queries: ["q"] });
+});
+
+test("web_search requires queries, still takes a query string, and names the shape when neither arrives", async () => {
+	const tools = [];
+	initializeExtension({ registerTool(t) { tools.push(t); }, registerCommand() {}, registerShortcut() {}, on() {} });
+	const search = tools.find((t) => t.name === "web_search");
+	assert.deepEqual(search.parameters.required, ["queries"]);
+	assert.equal(search.parameters.properties.query, undefined);
+	// Pi's own pipeline: prepareArguments, schema validation, then execute, which here returns the arguments it got.
+	const echo = { ...search, execute: async (_id, args) => ({ content: [{ type: "text", text: JSON.stringify(args) }], details: {} }) };
+	const call = async (args) => {
+		const { result, isError } = await runToolCall({ type: "toolCall", id: "c", name: "web_search", arguments: args }, { context: { messages: [], tools: [echo] }, tools: [echo] });
+		return { isError, text: result.content[0].text };
+	};
+	assert.deepEqual(await call({ query: "pi docs", provider: "exa" }), { isError: false, text: '{"provider":"exa","queries":["pi docs"]}' });
+	assert.deepEqual(await call({ query: '["a", "b"]', queries: [] }), { isError: false, text: '{"queries":["a","b"]}' });
+	assert.deepEqual(await call({ provider: "exa", proxy: "" }), {
+		isError: true,
+		text: 'Error: No query provided (received parameters: provider, proxy). Send queries as an array of non-empty strings, e.g. {"queries":["first angle","second angle"]}.',
+	});
+	assert.equal((await call({ queries: ["  "] })).text.startsWith("Error: No usable query (received parameters: queries)."), true);
 });
