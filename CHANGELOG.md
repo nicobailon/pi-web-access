@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- `webSearch.awaitContent: true` in `web-search.json` makes a `web_search` call that asks for full page content wait for the pages and return them with the results. Before, the pages were always fetched in the background and a message started another turn when they arrived, so the agent could answer from the snippets and then answer again without being asked. The setting is off by default. A search that waits, as `codemode` scripts and the MCP server already do, now also says which pages could not be read instead of reporting full content for all of them. Thanks to [@sudo-holla](https://github.com/sudo-holla) for [#804](https://github.com/nicobailon/pi-web-access/issues/804).
 - `docs/custom-providers.md` has Context.dev recipes for search and for reading pages, so it can be used with a few lines of `web-search.json`. Thanks to [@dhruvil-codes](https://github.com/dhruvil-codes) for [PR #779](https://github.com/nicobailon/pi-web-access/pull/779).
 - The README explains `Blocked internal address` errors on networks whose VPN or DNS filter answers public hostnames with private addresses: how to confirm it, and the safe ways to fix it, from changing the resolver to allowing only the rewritten range. Thanks to [@Zarakoz](https://github.com/Zarakoz) for reporting [#782](https://github.com/nicobailon/pi-web-access/issues/782).
 
