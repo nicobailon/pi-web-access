@@ -390,3 +390,26 @@ A read fails, and the next reader in `fetchRouting.providers` is tried, when the
   }
 }
 ```
+
+### CaptureKit fetch
+
+`use_defuddle` keeps the main content of the page; remove it to get the whole page.
+
+```json
+{
+  "customFetchProviders": {
+    "capturekit": {
+      "url": "https://api.capturekit.dev/v1/content",
+      "apiKey": "$CAPTUREKIT_API_KEY",
+      "apiKeyHeader": "x-api-key",
+      "query": { "url": "{url}", "include_markdown": "true", "use_defuddle": "true" },
+      "content": "data.markdown",
+      "title": "data.metadata.title"
+    }
+  },
+  "fetchRouting": {
+    "providers": ["http", "capturekit"],
+    "allowRemoteHostedProviders": true
+  }
+}
+```
