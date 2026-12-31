@@ -12,14 +12,18 @@ function extractPages(pages) {
 	const agentDir = mkdtempSync(join(tmpdir(), "pi-web-access-deep-nesting-"));
 	try {
 		writeFileSync(join(agentDir, "web-search.json"), JSON.stringify({ fetchRouting: { providers: ["http"] } }));
+		// Not an environment variable: Linux caps one at 128 KB.
+		const pagesFile = join(agentDir, "pages.json");
+		writeFileSync(pagesFile, JSON.stringify(pages));
 		const child = spawnSync(process.execPath, ["--input-type=module"], {
 			encoding: "utf8",
 			timeout: 30_000,
-			env: { ...process.env, PI_CODING_AGENT_DIR: agentDir, PAGES: JSON.stringify(pages) },
+			env: { ...process.env, PI_CODING_AGENT_DIR: agentDir },
 			input: `
+				import { readFileSync } from "node:fs";
 				import { extractContent } from ${JSON.stringify(extractUrl)};
 				const results = {};
-				for (const [name, html] of Object.entries(JSON.parse(process.env.PAGES))) {
+				for (const [name, html] of Object.entries(JSON.parse(readFileSync(${JSON.stringify(pagesFile)}, "utf8")))) {
 					globalThis.fetch = async () => new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } });
 					const { title, content, error } = await extractContent("https://example.com/page", undefined, { lookup: async () => [{ address: "93.184.216.34", family: 4 }] });
 					results[name] = { title, content, error };
