@@ -2831,6 +2831,8 @@ const SCRIPT = `(function() {
     var slotId = slotForEvent(data, queryText);
     var card = resultCardsEl.querySelector('.result-card[data-qi="' + data.queryIndex + '"]');
     if (!card) {
+      // A search added before a reload can finish after the new page started its summary.
+      interruptSummaryIfNeeded();
       card = createSearchingCard(queryText, data.provider);
       card.dataset.qi = data.queryIndex;
       insertResultCard(card, slotId, null);
