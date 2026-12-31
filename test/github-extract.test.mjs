@@ -330,9 +330,9 @@ async function runWithSlowFirstClone(source) {
 		const args = process.argv.slice(2);
 		if (args[0] === "--version") process.exit(0);
 		if (args[0] !== "repo") process.exit(1);
-		let cancelled = false;
-		process.on("SIGTERM", () => { cancelled = true; });
 		const root = ${JSON.stringify(root)};
+		let cancelled = false;
+		process.on("SIGTERM", () => { cancelled = true; writeFileSync(join(root, "stopping"), ""); });
 		appendFileSync(join(root, "clones"), "x");
 		const first = readFileSync(join(root, "clones"), "utf8").length === 1;
 		const finish = () => {
@@ -352,6 +352,7 @@ async function runWithSlowFirstClone(source) {
 			const fetchRepo = async (signal) => (await extractGitHub("https://github.com/owner/repo", signal, true))?.content.match(/^Repository cloned to: (.+)$/m)?.[1] ?? null;
 			const cloneCount = () => existsSync(root + "/clones") ? readFileSync(root + "/clones", "utf8").length : 0;
 			const cloneStarted = async () => { while (cloneCount() === 0) await new Promise((resolve) => setTimeout(resolve, 10)); };
+			const cloneStopping = async () => { while (!existsSync(root + "/stopping")) await new Promise((resolve) => setTimeout(resolve, 10)); };
 			const release = () => writeFileSync(root + "/release", "");
 			${source}
 			clearCloneCache();
@@ -360,6 +361,8 @@ async function runWithSlowFirstClone(source) {
 		timeout: 15_000,
 		env: { ...process.env, PATH: `${binDir}${delimiter}${process.env.PATH || ""}`, PI_CODING_AGENT_DIR: agentDir },
 	});
+	// Lets the fake clone exit even when the child failed or timed out.
+	await writeFile(join(root, "release"), "");
 	assert.equal(child.status, 0, child.stderr);
 	return JSON.parse(child.stdout);
 }
@@ -372,6 +375,8 @@ test("cancelling the fetch that started a clone leaves it to the other fetch wai
 		const other = fetchRepo(new AbortController().signal);
 		starter.abort();
 		const cancelled = await started;
+		// Time for a wrongly sent stop signal to reach the clone before it finishes.
+		await new Promise((resolve) => setTimeout(resolve, 200));
 		release();
 		const path = await other;
 		console.log(JSON.stringify({ cancelled, cloned: path !== null && existsSync(path), clones: cloneCount() }));
@@ -386,6 +391,7 @@ test("a fetch made while a cancelled clone is still stopping gets its own clone"
 		await cloneStarted();
 		controller.abort();
 		const next = fetchRepo();
+		await cloneStopping();
 		release();
 		await cancelled;
 		const path = await next;
