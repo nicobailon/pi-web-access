@@ -73,6 +73,9 @@ export async function searchWithDuckDuckGo(query: string, options: SearchOptions
 				method: "GET",
 				headers: {
 					Accept: "text/html",
+					// DuckDuckGo answers a request that offers zstd, which undici adds by default under Pi, with its bot
+					// check. gzip and deflate decode on every transport, including curl builds without brotli.
+					"Accept-Encoding": "gzip, deflate",
 					"User-Agent": BROWSER_USER_AGENT,
 				},
 				signal,
