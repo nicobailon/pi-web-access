@@ -480,7 +480,7 @@ Set `proxyCurl` in `web-search.json` to choose the proxy transport's curl comman
 }
 ```
 
-Localhost, `127.0.0.1`, `[::1]`, and any host matching the `NO_PROXY` environment variable are never proxied.
+Localhost, `127.0.0.1`, `[::1]`, and any host matching the `NO_PROXY` environment variable are never proxied. A `NO_PROXY` entry with a port, such as `example.com:8080`, covers only that port.
 
 To send requests through the proxy, the extension replaces `globalThis.fetch` with a wrapper the first time a tool call uses a proxy; with no proxy, `globalThis.fetch` is never touched. Other extensions that manage their own fetch chain can recognize the wrapper by `globalThis.fetch.__piWebAccessSharedProxyFetch === true`, a marker that is stable from 0.46.0 on. The older `__piWebAccessProxyFetch` marker is not set on every wrapper: a copy of this extension older than 0.46.0 loaded in the same process checks it, and would then skip installing its own wrapper and send its proxied requests directly.
 
