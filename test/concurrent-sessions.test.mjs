@@ -38,15 +38,16 @@ function startInstance(entries = []) {
 		modelRegistry: {},
 		scopedModels: [],
 		sessionManager: { getBranch: () => entries },
-		// `/search` picks the first stored result, then Delete.
-		ui: { setWidget() {}, notify() {}, select: async (title, choices) => (title.startsWith("Result ") ? "Delete" : choices[0]) },
+		// `/search` asks for a stored result, then for what to do with it.
+		ui: { setWidget() {}, notify() {}, select: async (title, choices) => (title.startsWith("Result ") ? "Delete" : pick(choices)) },
 	};
 	const emit = async (event) => {
 		for (const handler of handlers.get(event) ?? []) await handler({ type: event }, ctx);
 	};
 	const call = (name, params) => tools.get(name).execute(`${name}-call`, params, undefined, undefined, ctx);
-	const deleteFirstResult = () => commands.get("search").handler("", ctx);
-	const instance = { emit, call, deleteFirstResult, entries };
+	let pick;
+	const deleteResult = (choose) => { pick = choose; return commands.get("search").handler("", ctx); };
+	const instance = { emit, call, deleteResult, entries };
 	started.push(instance);
 	return instance;
 }
@@ -133,6 +134,16 @@ test("a session forked from history keeps the live session's fetched content whe
 	assert.match(await retrieve(thread, shared), /Live content/);
 });
 
+test("/search deletes the result that was picked when two were saved at the same moment", async () => {
+	const saved = (id, query) => ({ type: "custom", customType: "web-search-results", data: { id, type: "search", timestamp: Date.now(), queries: [{ query, answer: "", results: [], error: null }] } });
+	const session = startInstance([saved("mybohvaaaaaaaa", "cats"), saved("mybohvaabbbbbb", "dogs")]);
+	await session.emit("session_start");
+
+	await session.deleteResult((choices) => choices.find((choice) => choice.includes("dogs")));
+	assert.ok(getResult("mybohvaaaaaaaa"));
+	assert.equal(getResult("mybohvaabbbbbb"), null);
+});
+
 test("deleting a shared result in one session leaves it with the other sessions holding it", async () => {
 	servePage("Kept content. ".repeat(80));
 	const room = startInstance();
@@ -141,7 +152,7 @@ test("deleting a shared result in one session leaves it with the other sessions 
 	const thread = startInstance([...room.entries]);
 	await thread.emit("session_start");
 
-	await room.deleteFirstResult();
+	await room.deleteResult((choices) => choices[0]);
 	assert.match(await retrieve(thread, shared), /Kept content/);
 
 	// A later session over the same history, then the thread ending, must not drop it.
