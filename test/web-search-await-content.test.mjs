@@ -22,8 +22,8 @@ const brokenUrl = "https://93.184.216.34/broken";
 let searchResults;
 let pageDelayMs;
 
-async function startExtension(webSearch) {
-	await writeFile(join(root, "web-search.json"), JSON.stringify({ webSearch, fetchRouting: { providers: ["http"] } }));
+async function startExtension(webSearch, config = {}) {
+	await writeFile(join(root, "web-search.json"), JSON.stringify({ webSearch, fetchRouting: { providers: ["http"] }, ...config }));
 	const tools = [];
 	const handlers = {};
 	const messages = [];
@@ -56,7 +56,7 @@ beforeEach(() => {
 	globalThis.fetch = async (input, init) => {
 		const url = String(input instanceof Request ? input.url : input);
 		if (url.startsWith("https://api.search.brave.com/")) return Response.json({ web: { results: searchResults } });
-		if (url === brokenUrl) return new Response("unavailable", { status: 503 });
+		if (url.startsWith(brokenUrl)) return new Response("unavailable", { status: 503 });
 		if (url === slowUrl) {
 			await delay(pageDelayMs, undefined, { signal: init?.signal });
 			return new Response("Final value 42, reference R-7.", { headers: { "content-type": "text/plain" } });
@@ -98,6 +98,15 @@ test("an awaited search says which pages could not be read", async () => {
 	const { fetchId } = result.details;
 	assert.match(result.content[0].text, new RegExp(`Page content was read for 1 of 2 sources and stored as responseId "${fetchId}"\\. Not read: ${brokenUrl}\\.`));
 	assert.doesNotMatch(result.content[0].text, /Full content for/);
+});
+
+test("many unread pages keep the result inside maxInlineContentChars", async () => {
+	searchResults = Array.from({ length: 20 }, (_, i) => ({ title: `Broken ${i}`, url: `${brokenUrl}?article=a-long-page-address-${i}`, description: "Gone" }));
+	const ext = await startExtension({ awaitContent: true }, { maxInlineContentChars: 1000 });
+	const result = await ext.search.execute("call-5", { query: "final value", provider: "brave", includeContent: true, numResults: 20 });
+	const { text } = result.content[0];
+	assert.ok(text.length <= 1000, `${text.length} characters`);
+	assert.match(text, /Page content was read for 0 of 20 sources/);
 });
 
 test("cancelling an awaited search stops the wait", async () => {

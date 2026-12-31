@@ -859,7 +859,8 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 				const unread = opts.inlineContent.filter(content => content.error).map(content => content.url);
 				value += unread.length === 0
 					? `\n---\nFull content for ${opts.inlineContent.length} sources is ready as responseId "${fetchId}". `
-					: `\n---\nPage content was read for ${opts.inlineContent.length - unread.length} of ${opts.inlineContent.length} sources and stored as responseId "${fetchId}". Not read: ${unread.join(", ")}. `;
+					// The truncation guidance has to fit the output limit itself, so only the full text lists the URLs.
+					: `\n---\nPage content was read for ${opts.inlineContent.length - unread.length} of ${opts.inlineContent.length} sources and stored as responseId "${fetchId}". ${forTruncation ? "" : `Not read: ${unread.join(", ")}. `}`;
 				value += getSearchContentEnabled
 					? `Use ${toolNames.getSearchContent}({ responseId: "${fetchId}", urlIndex: 0, offset: 0, limit: ${maxInlineContentChars} }) to retrieve the first bounded page.`
 					: forTruncation ? `Enable ${toolNames.getSearchContent} to retrieve the full stored content.` : "";
