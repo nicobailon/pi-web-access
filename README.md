@@ -66,6 +66,8 @@ In `auto` mode (default), `web_search` tries a configured SearXNG endpoint first
 
 For a third-party Responses-compatible gateway, set `openaiResponsesUrl` to its full Responses endpoint, or opt into reusing the selected Pi provider's base URL as described below. Without either opt-in, Pi credentials with a custom `baseUrl` are refused before sending a request, and availability checks mark OpenAI unavailable without blocking other providers. The auth-resolved base URL takes precedence over the model's; gateway Responses/`web_search` support is not inferred. An explicit endpoint overrides this guard, including an explicit official endpoint. Existing Codex subscription endpoint selection is preserved when provider URL reuse is not active.
 
+When the selected model belongs to a Pi provider that an extension registered with its own request handler (for example CortexKit OpenAI Auth), the search goes through that provider, which sends it with its own credentials and endpoint; the refusal above doesn't apply. Setting `openaiResponsesUrl` or `openaiUseProviderBaseUrl` sends the request directly instead, and `openaiUseAlphaSearch` is not available through such a provider.
+
 ### Reuse the selected Pi provider URL
 
 Set `openaiUseProviderBaseUrl: true` to derive the search endpoint from the Pi provider whose credentials were selected. This avoids maintaining the same gateway address in both `models.json` and `web-search.json`. The default is `false`.
