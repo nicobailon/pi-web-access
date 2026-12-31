@@ -322,6 +322,25 @@ Search only; page fetches through SpecStream have no recipe.
 }
 ```
 
+### gainflow
+
+```json
+{
+  "customSearchProviders": {
+    "gainflow": {
+      "url": "https://api.gainflow.ai/v1/search",
+      "method": "POST",
+      "apiKey": "$GAINFLOW_API_KEY",
+      "apiKeyHeader": "Authorization",
+      "apiKeyPrefix": "Bearer ",
+      "body": { "query": "{query}", "limit": "{count}" },
+      "results": "data.results",
+      "fields": { "title": "title", "url": "url", "snippet": "snippet" }
+    }
+  }
+}
+```
+
 ### brightdata
 
 No recipe. Bright Data's search takes a Google results URL with the query encoded inside it, plus a zone name, and a custom provider only fills in plain text. Bright Data Web Unlocker page fetches still work as before.
@@ -390,3 +409,28 @@ A read fails, and the next reader in `fetchRouting.providers` is tried, when the
   }
 }
 ```
+
+### Gainflow fetch
+
+```json
+{
+  "customFetchProviders": {
+    "gainflow": {
+      "url": "https://api.gainflow.ai/v1/scrape",
+      "method": "POST",
+      "apiKey": "$GAINFLOW_API_KEY",
+      "apiKeyHeader": "Authorization",
+      "apiKeyPrefix": "Bearer ",
+      "body": { "url": "{url}", "formats": ["markdown"] },
+      "content": "data.markdown",
+      "title": "data.title"
+    }
+  },
+  "fetchRouting": {
+    "providers": ["http", "gainflow"],
+    "allowRemoteHostedProviders": true
+  }
+}
+```
+
+Gainflow answers 200 for a page that does not exist and returns the site's own error page as Markdown, so routing does not move on to the next provider.
