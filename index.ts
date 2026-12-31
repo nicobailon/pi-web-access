@@ -793,6 +793,7 @@ export default function (pi: ExtensionAPI) {
 	const instance = {};
 	const pendingFetches = new Map<string, AbortController>();
 	let sessionActive = false;
+	let sessionsEnded = 0;
 	/** Ids of the results this instance's session holds in memory. */
 	const ownedResults = new Set<string>();
 
@@ -816,6 +817,7 @@ export default function (pi: ExtensionAPI) {
 
 	function endSession(): void {
 		sessionActive = false;
+		sessionsEnded++;
 		abortPendingFetches();
 		releaseResults(ownedResults);
 		ownedResults.clear();
@@ -1186,8 +1188,8 @@ export default function (pi: ExtensionAPI) {
 						closeCurator(callId);
 					},
 					onCancel(reason) {
-						if (pendingCurates.get(callId) !== pc) return;
 						searchAbort.abort();
+						if (pendingCurates.get(callId) !== pc) return;
 						if (reason === "timeout") pc.finish(curatedReturn({ selectedQueryIndices: [] }));
 						else pc.cancel(reason);
 						closeCurator(callId);
@@ -1282,6 +1284,7 @@ export default function (pi: ExtensionAPI) {
 			}
 
 			const open = platform() === "darwin" ? await getGlimpseOpen() : null;
+			if (pendingCurates.get(callId) !== pc) return;
 			if (open) {
 				try {
 					const win = openInGlimpse(open, handle.url, "Search Curator");
@@ -2211,6 +2214,7 @@ export default function (pi: ExtensionAPI) {
 			const sessionToken = randomUUID();
 			const commandCallId = `cmd:${sessionToken}`;
 			closeCurator(commandCallId);
+			const sessionsEndedBefore = sessionsEnded;
 
 			const queries = normalizeQueryList(args.split(","));
 
@@ -2234,6 +2238,7 @@ export default function (pi: ExtensionAPI) {
 			const configDefaultProvider = currentSearchProvider;
 			const summaryContext = summaryContextOf(ctx);
 			const summaryModelChoices = await loadSummaryModelChoices(summaryContext);
+			if (sessionsEnded !== sessionsEndedBefore) return;
 
 			ctx.ui.notify("Opening web search curator...", "info");
 
@@ -2282,9 +2287,9 @@ export default function (pi: ExtensionAPI) {
 							closeCurator(commandCallId);
 						},
 						onCancel(reason) {
-							if (commandHandle && !isCommandActive()) return;
 							aborted = true;
 							searchAbort.abort();
+							if (commandHandle && !isCommandActive()) return;
 							if (reason === "timeout") sendCuratedFollowUp({ selectedQueryIndices: [] });
 							closeCurator(commandCallId);
 						},
@@ -2327,6 +2332,10 @@ export default function (pi: ExtensionAPI) {
 					},
 				);
 
+				if (sessionsEnded !== sessionsEndedBefore) {
+					handle.close();
+					return;
+				}
 				commandHandle = handle;
 				activeCurators.set(commandCallId, handle);
 				let browserOpenError: string | null = null;
@@ -2334,6 +2343,7 @@ export default function (pi: ExtensionAPI) {
 					ctx.ui.notify(`Search curator is running. Open manually: ${handle.url}`, "info");
 				} else {
 					const open = platform() === "darwin" ? await getGlimpseOpen() : null;
+					if (!isCommandActive()) return;
 					let opened = false;
 					if (open) {
 						try {
