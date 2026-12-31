@@ -87,6 +87,32 @@ const REMOTE_HOSTED_FETCH_PROVIDERS = new Set<string>(["jina", "tinyfish", "quer
 
 const HEAD_ELEMENTS = new Set(["base", "link", "meta", "noscript", "script", "style", "template", "title"]);
 
+// Chrome's HTML parser stops nesting elements at this depth, and the deepest real page measured had 75
+// levels. Readability and Defuddle slow down much faster than the depth grows, and so does linkedom's
+// parser past about 20,000 levels, so a deeper page is never parsed.
+const MAX_ELEMENT_DEPTH = 512;
+
+/** Whether linkedom would nest the page's elements deeper than MAX_ELEMENT_DEPTH. It runs the parser
+ * linkedom uses, with the same options, and stops it as soon as the limit is passed. */
+async function nestsTooDeep(html: string): Promise<boolean> {
+	const { Parser } = await import("htmlparser2");
+	let depth = 0;
+	let tooDeep = false;
+	const parser = new Parser({
+		onopentag() {
+			if (++depth > MAX_ELEMENT_DEPTH) {
+				tooDeep = true;
+				parser.pause();
+			}
+		},
+		onclosetag() {
+			depth--;
+		},
+	}, { lowerCaseAttributeNames: false, decodeEntities: true, xmlMode: false });
+	parser.write(html);
+	return tooDeep;
+}
+
 /**
  * Parses a page and adds the html, head and body elements it leaves out. Their
  * tags are optional in HTML, and browsers add them, but linkedom does not: the
@@ -1693,6 +1719,11 @@ async function extractViaHttp(
 				...markdown,
 				error: "Extracted content appears incomplete" + (normal.error ? `\nBrowser retry failed: ${normal.error}` : ""),
 			};
+		}
+
+		if (await nestsTooDeep(text)) {
+			activityMonitor.logComplete(activityId, response.status);
+			return { url, title: "", content: "", error: `Page nests its HTML elements more than ${MAX_ELEMENT_DEPTH} levels deep, which is too slow to read` };
 		}
 
 		const document = await parsePage(text);

@@ -63,6 +63,7 @@
     "@modelcontextprotocol/sdk": "1.32.1",
     "@mozilla/readability": "^0.6.0",
     "defuddle": "0.19.3",
+    "htmlparser2": "^10.1.0",
     "linkedom": "^0.18.15",
     "p-limit": "^6.1.0",
     "promise.try": "^2.0.1",
