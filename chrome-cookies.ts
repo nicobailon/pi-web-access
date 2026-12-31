@@ -442,8 +442,8 @@ function compareProfileNames(a: string, b: string): number {
 }
 
 // From cookie database version 24, Chromium prefixes each decrypted value with
-// sha256(host_key) and drops the cookie when it doesn't match. A wrong AES-CBC key
-// passes the padding by chance, so this check is what rejects its output.
+// sha256(host_key) and drops the cookie when it doesn't match. A wrong AES-CBC key can
+// still decrypt to valid UTF-8, so this check is what rejects its output.
 function stripHostKeyHash(plaintext: Buffer, hostKey: string | null): Buffer | null {
 	if (hostKey === null) return plaintext;
 	const hash = createHash("sha256").update(hostKey).digest();
