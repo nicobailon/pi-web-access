@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { pbkdf2Sync, createDecipheriv } from "node:crypto";
+import { pbkdf2Sync, createDecipheriv, createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { isAbsolute, join, sep } from "node:path";
@@ -78,9 +78,9 @@ const MACOS_BROWSER_CONFIGS: BrowserConfig[] = [
 const LINUX_BROWSER_CONFIGS: BrowserConfig[] = [
 	{ id: "chromium", name: "Chromium", baseDir: ".config/chromium", secretToolApp: "chromium", kwalletFolder: "Chromium Keys", kwalletEntry: "Chromium Safe Storage" },
 	{ id: "chrome", name: "Chrome", baseDir: ".config/google-chrome", secretToolApp: "chrome", kwalletFolder: "Chrome Keys", kwalletEntry: "Chrome Safe Storage" },
-	// Helium keeps its profile in .config/net.imput.helium and stores its cookie
-	// key under Chromium's names, so it reuses the same KWallet entry.
-	{ id: "helium", name: "Helium", baseDir: ".config/net.imput.helium", secretToolApp: "helium", kwalletFolder: "Chromium Keys", kwalletEntry: "Chromium Safe Storage" },
+	// Helium keeps its profile in .config/net.imput.helium but leaves Chromium's key
+	// storage names unchanged, so it shares Chromium's Secret Service and KWallet entries.
+	{ id: "helium", name: "Helium", baseDir: ".config/net.imput.helium", secretToolApp: "chromium", kwalletFolder: "Chromium Keys", kwalletEntry: "Chromium Safe Storage" },
 ];
 
 const WINDOWS_BROWSER_CONFIGS: BrowserConfig[] = [
@@ -242,12 +242,13 @@ export async function getBrowserCookiesForHosts(
 					let value = typeof row.value === "string" && row.value.length > 0 ? row.value : null;
 					if (!value && typeof row.encrypted_value_hex === "string" && /^[0-9a-f]*$/i.test(row.encrypted_value_hex)) {
 						const encrypted = Buffer.from(row.encrypted_value_hex, "hex");
+						const hostKey = metaVersion.value >= 24 ? (typeof row.host_key === "string" ? row.host_key : "") : null;
 						if (currentPlatform === "win32" && encrypted.subarray(0, 3).toString("utf8") === "v20") sawWindowsAppBoundCookie = true;
 						if (currentPlatform === "win32") {
-							value = decryptWindowsCookieValue(encrypted, windowsKey!, metaVersion.value >= 24);
+							value = decryptWindowsCookieValue(encrypted, windowsKey!, hostKey);
 						} else {
 							for (const key of browserKeys) {
-								value = decryptCookieValue(encrypted, key, metaVersion.value >= 24);
+								value = decryptCookieValue(encrypted, key, hostKey);
 								if (value) break;
 							}
 						}
@@ -258,7 +259,7 @@ export async function getBrowserCookiesForHosts(
 							if (fallback.value) {
 								const key = pbkdf2Sync(fallback.value, "saltysalt", 1, 16, "sha1");
 								browserKeys.push(key);
-								value = decryptCookieValue(encrypted, key, metaVersion.value >= 24);
+								value = decryptCookieValue(encrypted, key, hostKey);
 								if (value) {
 									browserPasswords.push(fallback);
 									browserPasswordCache.set(passwordCacheKey(config, currentPlatform), Promise.resolve([...browserPasswords]));
@@ -440,7 +441,16 @@ function compareProfileNames(a: string, b: string): number {
 	return ap - bp || ai - bi || a.localeCompare(b, undefined, { sensitivity: "base", numeric: true });
 }
 
-function decryptCookieValue(encrypted: Uint8Array, key: Buffer, stripHash: boolean): string | null {
+// From cookie database version 24, Chromium prefixes each decrypted value with
+// sha256(host_key) and drops the cookie when it doesn't match. A wrong AES-CBC key
+// passes the padding by chance, so this check is what rejects its output.
+function stripHostKeyHash(plaintext: Buffer, hostKey: string | null): Buffer | null {
+	if (hostKey === null) return plaintext;
+	const hash = createHash("sha256").update(hostKey).digest();
+	return plaintext.length >= hash.length && plaintext.subarray(0, hash.length).equals(hash) ? plaintext.subarray(hash.length) : null;
+}
+
+function decryptCookieValue(encrypted: Uint8Array, key: Buffer, hostKey: string | null): string | null {
 	const buf = Buffer.from(encrypted);
 	if (buf.length < 3 || !/^v\d\d$/.test(buf.subarray(0, 3).toString("utf8"))) return null;
 	const ciphertext = buf.subarray(3);
@@ -449,7 +459,8 @@ function decryptCookieValue(encrypted: Uint8Array, key: Buffer, stripHash: boole
 		const decipher = createDecipheriv("aes-128-cbc", key, Buffer.alloc(16, 0x20));
 		decipher.setAutoPadding(false);
 		const unpadded = removePkcs7Padding(Buffer.concat([decipher.update(ciphertext), decipher.final()]));
-		const bytes = stripHash && unpadded.length >= 32 ? unpadded.subarray(32) : unpadded;
+		const bytes = stripHostKeyHash(unpadded, hostKey);
+		if (!bytes) return null;
 		const decoded = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
 		let i = 0;
 		while (i < decoded.length && decoded.charCodeAt(i) < 0x20) i++;
@@ -459,7 +470,7 @@ function decryptCookieValue(encrypted: Uint8Array, key: Buffer, stripHash: boole
 	}
 }
 
-function decryptWindowsCookieValue(encrypted: Uint8Array, key: Buffer, stripHash: boolean): string | null {
+function decryptWindowsCookieValue(encrypted: Uint8Array, key: Buffer, hostKey: string | null): string | null {
 	const buf = Buffer.from(encrypted);
 	if (buf.subarray(0, 3).toString("utf8") !== "v10" || buf.length < 3 + 12 + 16) return null;
 	try {
@@ -468,7 +479,8 @@ function decryptWindowsCookieValue(encrypted: Uint8Array, key: Buffer, stripHash
 		const decipher = createDecipheriv("aes-256-gcm", key, nonce);
 		decipher.setAuthTag(buf.subarray(-16));
 		const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
-		return new TextDecoder("utf-8", { fatal: true }).decode(stripHash && plaintext.length >= 32 ? plaintext.subarray(32) : plaintext);
+		const bytes = stripHostKeyHash(plaintext, hostKey);
+		return bytes ? new TextDecoder("utf-8", { fatal: true }).decode(bytes) : null;
 	} catch {
 		return null;
 	}
