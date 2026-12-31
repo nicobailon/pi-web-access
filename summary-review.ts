@@ -4,6 +4,7 @@ import type { Api, Message, Model, SimpleStreamOptions } from "@earendil-works/p
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { findModelWithProviderRouting, isModelInScope, resolveHelperModelSelector, SUMMARY_THINKING_LEVELS, type SummaryThinkingLevel } from "./summary-model-scope.ts";
 import type { QueryResultData } from "./storage.ts";
+import { isRecord } from "./utils.ts";
 
 type ProviderHeaders = Record<string, string | null>;
 type CompleteFunction = typeof complete;
@@ -88,16 +89,11 @@ export function buildSummaryPrompt(results: QueryResultData[], feedback?: string
 	];
 
 	const extraInstructions = typeof instructions === "string" ? instructions.trim() : "";
-	if (extraInstructions) {
-		sections.push(extraInstructions);
-	}
+	if (extraInstructions) sections.push(extraInstructions);
 
-	if (feedback) {
-		sections.push("- Incorporate the user feedback provided below into the summary.");
-	}
+	if (feedback) sections.push("- Incorporate the user feedback provided below into the summary.");
 
-	sections.push("");
-	sections.push("<search_results>");
+	sections.push("", "<search_results>");
 
 	for (let i = 0; i < results.length; i++) {
 		sections.push(`\n[Result ${i + 1}]`);
@@ -106,12 +102,7 @@ export function buildSummaryPrompt(results: QueryResultData[], feedback?: string
 
 	sections.push("\n</search_results>");
 
-	if (feedback) {
-		sections.push("");
-		sections.push("<user_feedback>");
-		sections.push(feedback);
-		sections.push("</user_feedback>");
-	}
+	if (feedback) sections.push("", "<user_feedback>", feedback, "</user_feedback>");
 
 	return sections.join("\n");
 }
@@ -142,7 +133,7 @@ function buildDeterministicSummaryLines(results: QueryResultData[]): string[] {
 		"",
 	];
 
-	const sourceUrls: string[] = [];
+	const sourceUrls = new Set<string>();
 	let successful = 0;
 	let failed = 0;
 
@@ -161,29 +152,16 @@ function buildDeterministicSummaryLines(results: QueryResultData[]): string[] {
 			lines.push(`- ${result.query}: returned ${result.results.length} source${result.results.length === 1 ? "" : "s"} without answer text.`);
 		}
 
-		for (const source of result.results) {
-			if (!sourceUrls.includes(source.url)) {
-				sourceUrls.push(source.url);
-			}
-		}
+		for (const source of result.results) sourceUrls.add(source.url);
 	}
 
-	lines.push("");
-	lines.push(`Completed queries: ${results.length}`);
-	lines.push(`Successful: ${successful}`);
-	lines.push(`Failed: ${failed}`);
-	lines.push("");
-	lines.push("Sources");
+	lines.push("", `Completed queries: ${results.length}`, `Successful: ${successful}`, `Failed: ${failed}`, "", "Sources");
 
-	if (sourceUrls.length === 0) {
+	if (sourceUrls.size === 0) {
 		lines.push("- None");
 	} else {
-		for (const url of sourceUrls.slice(0, 12)) {
-			lines.push(`- ${url}`);
-		}
-		if (sourceUrls.length > 12) {
-			lines.push(`- ... and ${sourceUrls.length - 12} more`);
-		}
+		lines.push(...[...sourceUrls].slice(0, 12).map(url => `- ${url}`));
+		if (sourceUrls.size > 12) lines.push(`- ... and ${sourceUrls.size - 12} more`);
 	}
 
 	return lines;
@@ -191,16 +169,12 @@ function buildDeterministicSummaryLines(results: QueryResultData[]): string[] {
 
 export function buildDeterministicSummary(results: QueryResultData[]): { summary: string; meta: SummaryMeta } {
 	const summary = buildDeterministicSummaryLines(results).join("\n").trim();
-	const nonEmptySummary = summary.length > 0
-		? summary
-		: "No completed search results were available when the curator session finished.\n\nSources\n- None";
-
 	return {
-		summary: nonEmptySummary,
+		summary,
 		meta: {
 			model: null,
 			durationMs: 0,
-			tokenEstimate: estimateTokens(nonEmptySummary),
+			tokenEstimate: estimateTokens(summary),
 			fallbackUsed: true,
 			fallbackReason: "deterministic-submit-fallback",
 			phase: "deterministic-fallback",
@@ -320,17 +294,13 @@ function isAbortError(err: unknown): boolean {
 }
 
 function getTextFromContentPart(part: unknown): string {
-	if (!part || typeof part !== "object") return "";
-	const value = part as Record<string, unknown>;
-	if (typeof value.text === "string") return value.text;
-	if (typeof value.refusal === "string") return value.refusal;
-	return "";
+	if (!isRecord(part)) return "";
+	if (typeof part.text === "string") return part.text;
+	return typeof part.refusal === "string" ? part.refusal : "";
 }
 
 function getContentPartType(part: unknown): string {
-	if (!part || typeof part !== "object") return "unknown";
-	const value = part as Record<string, unknown>;
-	return typeof value.type === "string" ? value.type : "unknown";
+	return isRecord(part) && typeof part.type === "string" ? part.type : "unknown";
 }
 
 export async function generateSummaryDraft(
@@ -344,9 +314,7 @@ export async function generateSummaryDraft(
 	instructions?: string,
 	options: { preferredFallback?: boolean } = {},
 ): Promise<{ summary: string; meta: SummaryMeta }> {
-	if (!ctx || !ctx.modelRegistry) {
-		throw new Error("Summary generation context unavailable");
-	}
+	if (!ctx?.modelRegistry) throw new Error("Summary generation context unavailable");
 	if (signal?.aborted) throw new Error("Aborted");
 
 	const registry = ctx.modelRegistry as SummaryModelRegistry;
@@ -401,7 +369,6 @@ export async function generateSummaryDraft(
 	}
 
 	try {
-		if (signal?.aborted) throw new Error("Aborted");
 		const prompt = buildSummaryPrompt(results, feedback, instructions);
 		let resolved: Awaited<ReturnType<typeof resolveSummaryModelCandidates>>;
 		try {
@@ -430,9 +397,7 @@ export async function generateSummaryDraft(
 					timestamp: Date.now(),
 				};
 				const requestedThinkingLevel = resolveThinkingLevel(model, thinkingLevel);
-				const enabledThinkingLevel = requestedThinkingLevel && requestedThinkingLevel !== "off"
-					? requestedThinkingLevel as ThinkingLevel
-					: undefined;
+				const enabledThinkingLevel = requestedThinkingLevel !== "off" ? requestedThinkingLevel : undefined;
 				const simpleOptions = {
 					sessionId,
 					cacheRetention: "none" as const,
@@ -455,9 +420,7 @@ export async function generateSummaryDraft(
 						: completeFn!(model, { messages: [userMessage] }, completionOptions);
 
 				const response = await raceSummaryOperation(Promise.resolve(completion));
-				if (response.stopReason === "aborted") {
-					throw new Error("Aborted");
-				}
+				if (response.stopReason === "aborted") throw new Error("Aborted");
 
 				const contentParts = Array.isArray(response.content) ? response.content : [];
 				const summary = contentParts

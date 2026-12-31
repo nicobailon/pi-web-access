@@ -75,9 +75,7 @@ after(async () => {
 test("web_search waits for a delayed page and starts no follow-up turn", async () => {
 	const ext = await startExtension({ awaitContent: true });
 	const result = await ext.search.execute("call-1", { query: "final value", provider: "brave", includeContent: true });
-	assert.notEqual(result.isError, true);
 	const { fetchId } = result.details;
-	assert.ok(fetchId);
 	assert.equal(result.details.fetchUrls, undefined);
 	assert.match(result.content[0].text, new RegExp(`Full content for 1 sources is ready as responseId "${fetchId}"`));
 	assert.doesNotMatch(result.content[0].text, /Will notify when ready/);

@@ -60,6 +60,16 @@ test("AnySearch supports anonymous success with a minimal request and gated cont
 	assert.deepEqual(output.withContent.inlineContent, [{ url: "https://example.com/result", title: "AnySearch result", content: "full page", error: null }]);
 });
 
+function resultError(home, result) {
+	const child = runChild(`
+		globalThis.fetch = async () => new Response(JSON.stringify({ code: 0, data: { results: [${JSON.stringify(result)}], metadata: {} } }), { status: 200 });
+		const { searchWithAnySearch } = await import(${JSON.stringify(anysearchModuleUrl)});
+		console.log(JSON.stringify(await searchWithAnySearch("invalid").then(() => "no error", String)));
+	`, { PI_CODING_AGENT_DIR: home });
+	assert.equal(child.status, 0, child.stderr);
+	return JSON.parse(child.stdout.trim());
+}
+
 test("AnySearch accepts missing or null result content", async () => {
 	const home = await createHome({});
 	const child = runChild(`
@@ -75,16 +85,8 @@ test("AnySearch accepts missing or null result content", async () => {
 	const output = JSON.parse(child.stdout.trim());
 	assert.deepEqual(output.results.map(result => result.url), ["https://example.com/missing", "https://example.com/null", "https://example.com/full"]);
 	assert.deepEqual(output.inlineContent, [{ url: "https://example.com/full", title: "Full content", content: "page body", error: null }]);
-	const invalidChild = runChild(`
-		globalThis.fetch = async () => new Response(JSON.stringify({ code: 0, data: { results: [
-			{ title: "Invalid content", url: "https://example.com/invalid", snippet: "invalid", content: 123 },
-		], metadata: {} } }), { status: 200 });
-		const { searchWithAnySearch } = await import(${JSON.stringify(anysearchModuleUrl)});
-		try { await searchWithAnySearch("invalid content"); console.log(JSON.stringify({ ok: true })); }
-		catch (error) { console.log(JSON.stringify({ ok: false, error: String(error) })); }
-	`, { PI_CODING_AGENT_DIR: home });
-	assert.equal(invalidChild.status, 0, invalidChild.stderr);
-	assert.match(JSON.parse(invalidChild.stdout.trim()).error, /expected data\.results\[0\]\.content string/);
+	const invalid = { title: "Invalid content", url: "https://example.com/invalid", snippet: "invalid", content: 123 };
+	assert.match(resultError(home, invalid), /expected data\.results\[0\]\.content string/);
 });
 
 test("AnySearch accepts missing or null result snippet", async () => {
@@ -105,16 +107,8 @@ test("AnySearch accepts missing or null result snippet", async () => {
 		{ title: "Null snippet", url: "https://example.com/null", snippet: "" },
 		{ title: "Full snippet", url: "https://example.com/full", snippet: "full snippet" },
 	]);
-	const invalidChild = runChild(`
-		globalThis.fetch = async () => new Response(JSON.stringify({ code: 0, data: { results: [
-			{ title: "Invalid snippet", url: "https://example.com/invalid", snippet: 123, content: "page body" },
-		], metadata: {} } }), { status: 200 });
-		const { searchWithAnySearch } = await import(${JSON.stringify(anysearchModuleUrl)});
-		try { await searchWithAnySearch("invalid snippet"); console.log(JSON.stringify({ ok: true })); }
-		catch (error) { console.log(JSON.stringify({ ok: false, error: String(error) })); }
-	`, { PI_CODING_AGENT_DIR: home });
-	assert.equal(invalidChild.status, 0, invalidChild.stderr);
-	assert.match(JSON.parse(invalidChild.stdout.trim()).error, /expected data\.results\[0\]\.snippet string/);
+	const invalid = { title: "Invalid snippet", url: "https://example.com/invalid", snippet: 123, content: "page body" };
+	assert.match(resultError(home, invalid), /expected data\.results\[0\]\.snippet string/);
 });
 
 test("AnySearch sends keyed auth and resolves command credentials lazily", async () => {

@@ -8,7 +8,7 @@ import { rewriteSearchQuery } from "./query-rewrite.ts";
 import { clearCloneCache, releaseClonesUnusedSince, touchClones } from "./github-extract.ts";
 import { ALL_SEARCH_PROVIDERS, getAllowedSearchProviders, getAvailableCustomSearchProviders, getConfiguredSearchRouting, parseProviderArgument, RESOLVED_SEARCH_PROVIDERS, search, type AttributedSearchResponse, type BuiltinSearchProvider, type ProviderAvailability, type SearchProvider, type SearchProviderSelection, type ResolvedSearchProvider } from "./gemini-search.ts";
 export type { ProviderAvailability } from "./gemini-search.ts";
-import { formatSeconds, getWebSearchConfigDir, resolveCuratorNetworkConfig, runWithProxy } from "./utils.ts";
+import { formatSeconds, getWebSearchConfigDir, isRecord, resolveCuratorNetworkConfig, runWithProxy } from "./utils.ts";
 import { getRetrievalOnlyPolicy, RETRIEVAL_ONLY_DESCRIPTION_SUFFIX, retrievalOnlyError } from "./retrieval-only.ts";
 import {
 	deleteHeldResult,
@@ -22,7 +22,7 @@ import {
 	type StoredSearchData,
 } from "./storage.ts";
 import { activityMonitor, type ActivityEntry } from "./activity.ts";
-import type { CuratorSearchEntry, CuratorServerHandle, IndexedCuratorSearchEntry } from "./curator-server.ts";
+import type { CuratorSearchEntry, CuratorServerCallbacks, CuratorServerHandle, IndexedCuratorSearchEntry } from "./curator-server.ts";
 import {
 	buildDeterministicSummary,
 	generateSummaryDraft,
@@ -94,6 +94,7 @@ import {
 	noQueryResult,
 	noQueryText,
 	normalizeRecencyFilter,
+	queryListFromParams,
 	parseConfigRoot,
 	registeredFetchToolNames,
 	resolveFetchModeConfig,
@@ -104,7 +105,6 @@ import {
 	toCuratorProvider,
 	WEB_SEARCH_CONFIG_PATH,
 	withRegisteredFetchOptions,
-	type FetchedContentData,
 	type FetchMode,
 	type SearchReturnOptions,
 	type SummaryWorkflow,
@@ -185,7 +185,6 @@ function renderSearchErrorPlan(plan: SearchErrorPlan, expanded: boolean, theme: 
 	return box;
 }
 
-type CuratorWorkflow = "summary-review";
 export type CuratorProvider = SearchProvider;
 
 interface CuratorBootstrap {
@@ -195,10 +194,7 @@ interface CuratorBootstrap {
 }
 
 function saveConfig(updates: Partial<WebSearchConfig>): void {
-	let config: Record<string, unknown> = {};
-	if (existsSync(WEB_SEARCH_CONFIG_PATH)) {
-		config = parseConfigRoot(readFileSync(WEB_SEARCH_CONFIG_PATH, "utf-8"));
-	}
+	const config = existsSync(WEB_SEARCH_CONFIG_PATH) ? parseConfigRoot(readFileSync(WEB_SEARCH_CONFIG_PATH, "utf-8")) : {};
 
 	Object.assign(config, updates);
 	const dir = getWebSearchConfigDir();
@@ -295,7 +291,7 @@ function getCuratorTimeoutSeconds(): number {
 
 export function getSummaryGenerationDeadlineMs(): number {
 	const value = loadConfig().summaryGenerationDeadlineMs;
-	if (typeof value !== "number" || !Number.isFinite(value) || !Number.isInteger(value) || value <= 0) {
+	if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) {
 		return SUMMARY_GENERATION_DEADLINE_MS;
 	}
 	return Math.min(value, MAX_SUMMARY_GENERATION_DEADLINE_MS);
@@ -464,7 +460,6 @@ const glimpseWins = new Map<string, GlimpseWindow>();
 
 interface PendingCurate {
 	phase: "searching" | "curating";
-	workflow: CuratorWorkflow;
 	summaryContext: SummaryGenerationContext;
 	searchResults: Map<number, QueryResultData>;
 	resultSlots: Map<number, number>;
@@ -494,6 +489,12 @@ interface PendingCurate {
 	browserPromise?: Promise<void>;
 	browserOpenError?: string;
 }
+
+/** What the curator page sends when the user submits; a timeout submits an empty selection. */
+type CuratorSubmission = Parameters<CuratorServerCallbacks["onSubmit"]>[0];
+
+const summaryContextOf = ({ model, modelRegistry, sessionManager, scopedModels }: ExtensionContext): SummaryGenerationContext =>
+	({ model, modelRegistry, sessionManager, scopedModels });
 
 function closeCurator(callId?: string): void {
 	if (callId !== undefined) {
@@ -601,11 +602,7 @@ function openInGlimpse(
   <script>window.location.replace(${JSON.stringify(url)});</script>
 </body>
 </html>`;
-	const win = open(shellHTML, {
-		width: 800,
-		height: 900,
-		title,
-	});
+	const win = open(shellHTML, { width: 800, height: 900, title });
 
 	let maxHeight = 1200;
 	win.on("ready", (info) => {
@@ -640,12 +637,7 @@ function toCuratorSearchEntries(response: AttributedSearchResponse): CuratorSear
 		provider: result.provider,
 	}));
 	for (const failure of response.providerErrors ?? []) {
-		entries.push({
-			answer: "",
-			results: [],
-			provider: failure.provider,
-			error: failure.error,
-		});
+		entries.push({ answer: "", results: [], provider: failure.provider, error: failure.error });
 	}
 	return entries;
 }
@@ -654,11 +646,7 @@ function indexedCuratorEntryToQueryResult(entry: IndexedCuratorSearchEntry): Que
 	return {
 		query: entry.query,
 		answer: entry.answer,
-		results: entry.results.map(source => ({
-			title: source.title,
-			url: source.url,
-			snippet: source.snippet ?? "",
-		})),
+		results: entry.results.map(({ title, url, snippet }) => ({ title, url, snippet: snippet ?? "" })),
 		error: entry.error ?? null,
 		provider: entry.provider,
 	};
@@ -667,16 +655,12 @@ function indexedCuratorEntryToQueryResult(entry: IndexedCuratorSearchEntry): Que
 function updateWidget(ctx: ExtensionContext): void {
 	const theme = ctx.ui.theme;
 	const entries = activityMonitor.getEntries();
-	const lines: string[] = [];
-
-	lines.push(theme.fg("accent", "─── Web Search Activity " + "─".repeat(36)));
+	const lines = [theme.fg("accent", "─── Web Search Activity " + "─".repeat(36))];
 
 	if (entries.length === 0) {
 		lines.push(theme.fg("muted", "  No activity yet"));
 	} else {
-		for (const e of entries) {
-			lines.push("  " + formatEntryLine(e, theme));
-		}
+		for (const e of entries) lines.push("  " + formatEntryLine(e, theme));
 	}
 
 	lines.push(theme.fg("accent", "─".repeat(60)));
@@ -692,19 +676,14 @@ function updateWidget(ctx: ExtensionContext): void {
 	ctx.ui.setWidget("web-activity", lines);
 }
 
-function formatEntryLine(
-	entry: ActivityEntry,
-	theme: ExtensionTheme,
-): string {
+function formatEntryLine(entry: ActivityEntry, theme: ExtensionTheme): string {
 	const typeStr = entry.type === "api" ? "API" : "GET";
 	const target =
 		entry.type === "api"
 			? `"${truncateToWidth(entry.query || "", 28, "")}"`
 			: truncateToWidth(entry.url?.replace(/^https?:\/\//, "") || "", 30, "");
 
-	const duration = entry.endTime
-		? `${((entry.endTime - entry.startTime) / 1000).toFixed(1)}s`
-		: `${((Date.now() - entry.startTime) / 1000).toFixed(1)}s`;
+	const duration = `${(((entry.endTime || Date.now()) - entry.startTime) / 1000).toFixed(1)}s`;
 
 	let statusStr: string;
 	let indicator: string;
@@ -725,6 +704,11 @@ function formatEntryLine(
 	return `${typeStr.padEnd(4)} ${target.padEnd(32)} ${statusStr.padStart(5)} ${duration.padStart(5)} ${indicator}`;
 }
 
+function progressBar(progress = 0): string {
+	const filled = Math.floor(progress * 10);
+	return "\u2588".repeat(filled) + "\u2591".repeat(10 - filled);
+}
+
 /** Extension instances with a live session, and when that session started. A host may run
  * several at once (one instance per session); clones are removed outright only when none
  * remains, and otherwise once no live session can have been given their paths. */
@@ -737,7 +721,6 @@ function refreshUi(ctx: ExtensionContext): void {
 	widgetUnsubscribe = null;
 	activityMonitor.clear();
 	if (widgetVisible) {
-		// Re-subscribe with new ctx
 		widgetUnsubscribe = activityMonitor.onUpdate(() => updateWidget(ctx));
 		updateWidget(ctx);
 	}
@@ -864,13 +847,7 @@ export default function (pi: ExtensionAPI) {
 			})))
 			.then((fetched) => {
 				if (!sessionActive || !pendingFetches.has(fetchId)) return;
-				const data = {
-					id: fetchId,
-					type: "fetch",
-					timestamp: Date.now(),
-					urls: stripThumbnails(fetched),
-				} satisfies FetchedContentData;
-				publish(storeFetchedContentResult(fetchId, data));
+				publish(storeFetchedContentResult(fetchId, { id: fetchId, type: "fetch", timestamp: Date.now(), urls: stripThumbnails(fetched) }));
 				const ok = fetched.filter(f => !f.error).length;
 				const availabilityStatus = ok === fetched.length ? "full" : ok > 0 ? "partial" : "none";
 				const availability = availabilityStatus === "full"
@@ -897,16 +874,11 @@ export default function (pi: ExtensionAPI) {
 				if (!sessionActive || !pendingFetches.has(fetchId)) return;
 				const message = err instanceof Error ? err.message : String(err);
 				const isAbort = (err instanceof Error && err.name === "AbortError") || message.toLowerCase().includes("abort");
-				if (!isAbort) {
-					pi.sendMessage(
-						{
-							customType: "web-search-error",
-							content: `Content fetch failed [${fetchId}]: ${message}`,
-							display: true,
-						},
-						{ triggerTurn: false },
-					);
-				}
+				if (isAbort) return;
+				pi.sendMessage(
+					{ customType: "web-search-error", content: `Content fetch failed [${fetchId}]: ${message}`, display: true },
+					{ triggerTurn: false },
+				);
 			})
 			.finally(() => { pendingFetches.delete(fetchId); });
 		return fetchId;
@@ -917,32 +889,19 @@ export default function (pi: ExtensionAPI) {
 		storeFetchedContent(id, data) {
 			publish(storeFetchedContentResult(id, data));
 		},
-		publishResult(data) {
-			publish(data);
-		},
+		publishResult: publish,
 		startBackgroundFetch,
 		answerFromPage: (request, ctx, signal) => answerFromPage(request, ctx!, signal),
 	});
-	const buildSearchReturn = core.buildSearchReturn;
 
 	function normalizeSummaryMeta(meta: SummaryMeta | undefined, summaryText: string): SummaryMeta {
-		const normalizedText = summaryText.trim();
-		if (!meta) {
-			return {
-				model: null,
-				durationMs: 0,
-				tokenEstimate: normalizedText.length > 0 ? Math.max(1, Math.ceil(normalizedText.length / 4)) : 0,
-				fallbackUsed: false,
-				edited: false,
-			};
-		}
+		const estimatedTokens = Math.ceil(summaryText.trim().length / 4);
+		if (!meta) return { model: null, durationMs: 0, tokenEstimate: estimatedTokens, fallbackUsed: false, edited: false };
 
 		return {
 			model: meta.model,
 			durationMs: Number.isFinite(meta.durationMs) && meta.durationMs >= 0 ? meta.durationMs : 0,
-			tokenEstimate: Number.isFinite(meta.tokenEstimate) && meta.tokenEstimate >= 0
-				? meta.tokenEstimate
-				: (normalizedText.length > 0 ? Math.max(1, Math.ceil(normalizedText.length / 4)) : 0),
+			tokenEstimate: Number.isFinite(meta.tokenEstimate) && meta.tokenEstimate >= 0 ? meta.tokenEstimate : estimatedTokens,
 			fallbackUsed: meta.fallbackUsed === true,
 			fallbackReason: meta.fallbackReason,
 			phase: meta.phase,
@@ -997,11 +956,7 @@ export default function (pi: ExtensionAPI) {
 		feedback?: string,
 	): Promise<{ summary: string; meta: SummaryMeta }> {
 		if (retrievalOnly.enabled) throw retrievalOnlyError("Summary generation", retrievalOnly);
-		const selectedResults: QueryResultData[] = [];
-		for (const qi of selectedQueryIndices) {
-			const result = resultsByIndex.get(qi);
-			if (result) selectedResults.push(result);
-		}
+		const selectedResults = filterByQueryIndices(selectedQueryIndices, resultsByIndex).results;
 		if (selectedResults.length === 0) {
 			throw new Error("No selected results available for summary generation");
 		}
@@ -1129,15 +1084,28 @@ export default function (pi: ExtensionAPI) {
 			.map(([, result]) => result);
 	}
 
-	function collectAllResultsAndUrls(resultsByIndex: Map<number, QueryResultData>) {
-		const results = orderedSearchResults(resultsByIndex);
-		const urls: string[] = [];
-		for (const result of results) {
-			for (const source of result.results) {
-				if (!urls.includes(source.url)) urls.push(source.url);
-			}
-		}
-		return { results, urls };
+	/** The tool result for what the user submitted in the curator; an empty selection means every result. */
+	function buildCuratedReturn(
+		submitted: CuratorSubmission,
+		resultsByIndex: Map<number, QueryResultData>,
+		options: Pick<SearchReturnOptions, "includeContent" | "proxy" | "modelRegistry">,
+		inlineContent: ExtractedContent[] = [],
+	) {
+		const indices = submitted.selectedQueryIndices.length > 0
+			? submitted.selectedQueryIndices
+			: [...resultsByIndex.keys()].sort((left, right) => left - right);
+		const { results, urls } = filterByQueryIndices(indices, resultsByIndex);
+		const selectedInline = inlineContent.filter(c => urls.includes(c.url));
+		return core.buildSearchReturn({
+			...options,
+			queryList: results.map(r => r.query),
+			results,
+			urls,
+			inlineContent: selectedInline.length > 0 ? selectedInline : undefined,
+			curated: true,
+			curatedFrom: resultsByIndex.size,
+			...(submitted.rawResults ? {} : { workflow: "summary-review", ...resolveSummaryForSubmit(submitted, resultsByIndex) }),
+		});
 	}
 
 	async function openCuratorBrowser(callId: string, pc: PendingCurate, ctx: ExtensionContext, searchesComplete = true): Promise<void> {
@@ -1164,6 +1132,13 @@ export default function (pi: ExtensionAPI) {
 			const addSearchSignal = pc.signal
 				? AbortSignal.any([pc.signal, searchAbort.signal])
 				: searchAbort.signal;
+
+			const curatedReturn = (submitted: CuratorSubmission) => buildCuratedReturn(
+				submitted,
+				pc.searchResults,
+				{ includeContent: pc.includeContent, proxy: pc.proxy, modelRegistry: ctx.modelRegistry },
+				pc.allInlineContent,
+			);
 
 			const sessionToken = randomUUID();
 			const { startCuratorServer } = await import("./curator-server.ts");
@@ -1207,62 +1182,14 @@ export default function (pi: ExtensionAPI) {
 						if (pendingCurates.get(callId) !== pc) return;
 						if (payload.autoApproveRemainingSearches) curatorRunState.approveRemainingSearches();
 						searchAbort.abort();
-						const filtered = payload.selectedQueryIndices.length > 0
-							? filterByQueryIndices(payload.selectedQueryIndices, pc.searchResults)
-							: collectAllResultsAndUrls(pc.searchResults);
-						const filteredInline = pc.allInlineContent.filter(c => filtered.urls.includes(c.url));
-						const base: SearchReturnOptions = {
-							queryList: filtered.results.map(r => r.query),
-							results: filtered.results,
-							urls: filtered.urls,
-							includeContent: pc.includeContent,
-							inlineContent: filteredInline.length > 0 ? filteredInline : undefined,
-							curated: true,
-							curatedFrom: pc.searchResults.size,
-							proxy: pc.proxy,
-							modelRegistry: ctx.modelRegistry,
-						};
-						if (!payload.rawResults) {
-							const resolvedSummary = resolveSummaryForSubmit(payload, pc.searchResults);
-							base.workflow = pc.workflow;
-							base.approvedSummary = resolvedSummary.approvedSummary;
-							base.summaryMeta = resolvedSummary.summaryMeta;
-						}
-						pc.finish(buildSearchReturn(base));
+						pc.finish(curatedReturn(payload));
 						closeCurator(callId);
 					},
 					onCancel(reason) {
 						if (pendingCurates.get(callId) !== pc) return;
 						searchAbort.abort();
-						if (reason === "timeout") {
-							const resolvedSummary = resolveSummaryForSubmit({ selectedQueryIndices: [], summary: undefined, summaryMeta: undefined }, pc.searchResults);
-							const all = collectAllResultsAndUrls(pc.searchResults);
-							const filteredInline = pc.allInlineContent.filter(c => all.urls.includes(c.url));
-							pc.finish(buildSearchReturn({
-								queryList: all.results.map(r => r.query),
-								results: all.results,
-								urls: all.urls,
-								includeContent: pc.includeContent,
-								inlineContent: filteredInline.length > 0 ? filteredInline : undefined,
-								curated: true,
-								curatedFrom: pc.searchResults.size,
-								workflow: pc.workflow,
-								approvedSummary: resolvedSummary.approvedSummary,
-								summaryMeta: resolvedSummary.summaryMeta,
-								proxy: pc.proxy,
-								modelRegistry: ctx.modelRegistry,
-							}));
-						} else {
-							const conn = activeCurators.get(callId)?.getConnectionState();
-							pc.finish(buildCurationCancelledReturn(reason, {
-								queries: orderedSearchResults(pc.searchResults),
-								queryCount: pc.queryList.length,
-								browserConnected: conn?.browserConnected,
-								lastHeartbeatAgeMs: conn?.lastHeartbeatAgeMs,
-								curatorUrl: pc.curatorUrl,
-								browserOpenError: pc.browserOpenError,
-							}));
-						}
+						if (reason === "timeout") pc.finish(curatedReturn({ selectedQueryIndices: [] }));
+						else pc.cancel(reason);
 						closeCurator(callId);
 					},
 					onProviderChange(provider) {
@@ -1395,7 +1322,6 @@ export default function (pi: ExtensionAPI) {
 			if (pc.phase === "searching") {
 				pc.browserPromise = openCuratorBrowser(callId, pc, ctx, false);
 				ctx.ui.notify("Opening curator — remaining searches will stream in", "info");
-				return;
 			}
 		},
 	});
@@ -1430,15 +1356,11 @@ export default function (pi: ExtensionAPI) {
 	});
 	pi.on("session_tree", async (_event, ctx) => { nestedSearchCallIds.clear(); startSession(ctx); });
 
-	pi.on("session_shutdown", () => {
+	pi.on("session_shutdown", (_event, ctx) => {
 		nestedSearchCallIds.clear();
 		endSession();
-		closeCurator();
-		// Unsubscribe before clear() to avoid callback with stale ctx
-		widgetUnsubscribe?.();
-		widgetUnsubscribe = null;
-		activityMonitor.clear();
 		widgetVisible = false;
+		refreshUi(ctx);
 	});
 
 	if (webSearchEnabled) pi.registerTool({
@@ -1449,8 +1371,8 @@ export default function (pi: ExtensionAPI) {
 		// neither gets the no-query error, which shows the shape to send, instead of a schema error.
 		prepareArguments: (args) => {
 			const parsed = parseStringifiedArrays(args, ["queries", "domainFilter"]);
-			if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return parsed as never;
-			const { query, ...rest } = parsed as Record<string, unknown>;
+			if (!isRecord(parsed)) return parsed as never;
+			const { query, ...rest } = parsed;
 			const given = typeof rest.queries === "string" ? [rest.queries] : rest.queries;
 			if (Array.isArray(given) && normalizeQueryList(given).length > 0) return { ...rest, queries: given } as never;
 			const fromQuery = normalizeQueryList(expandQueryString(query));
@@ -1489,11 +1411,7 @@ export default function (pi: ExtensionAPI) {
 			const nested = nestedSearchCallIds.delete(callId);
 			return markToolError(await runWithProxy(typeof params.proxy === "string" ? params.proxy : undefined, async () => {
 				// A caller of execute itself skips prepareArguments, so it may still pass `query`, which core.webSearch takes too.
-				const { query } = params as { query?: unknown };
-				const rawQueryList: unknown[] = Array.isArray(params.queries) && params.queries.length > 0
-					? params.queries
-					: (query !== undefined ? expandQueryString(query) : []);
-				const queryList = normalizeQueryList(rawQueryList);
+				const queryList = queryListFromParams(params);
 				// A saved default only adds a summary on top of the search, so the policy drops it; an explicit request is refused.
 				const configWorkflow = retrievalOnly.enabled ? undefined : loadConfigForExtensionInit().workflow;
 				// Checked before resolving, which turns summary-review into none when there is no UI.
@@ -1508,9 +1426,7 @@ export default function (pi: ExtensionAPI) {
 				const shouldCurate = workflow === "summary-review";
 				const recencyFilter = normalizeRecencyFilter(params.recencyFilter);
 
-				if (queryList.length === 0) {
-					return noQueryResult(params);
-				}
+				if (queryList.length === 0) return noQueryResult(params);
 
 				if (shouldCurate && !ctx) {
 					return {
@@ -1549,23 +1465,13 @@ export default function (pi: ExtensionAPI) {
 					numResults: params.numResults,
 					recencyFilter,
 				});
-				const availableProviders = bootstrap.availableProviders;
-				const defaultProvider = bootstrap.defaultProvider;
 				const searchProvider = requestedProvider;
-				const curatorTimeoutSeconds = bootstrap.timeoutSeconds;
-				const curatorWorkflow: CuratorWorkflow = "summary-review";
 
-				const summaryContext: SummaryGenerationContext = {
-					model: ctx.model,
-					modelRegistry: ctx.modelRegistry,
-					sessionManager: ctx.sessionManager,
-					scopedModels: ctx.scopedModels,
-				};
+				const summaryContext = summaryContextOf(ctx);
 				const summaryModelChoices = await loadSummaryModelChoices(summaryContext);
 
 				const pc: PendingCurate = {
 					phase: "searching",
-					workflow: curatorWorkflow,
 					summaryContext,
 					searchResults,
 					resultSlots,
@@ -1577,19 +1483,17 @@ export default function (pi: ExtensionAPI) {
 					domainFilter: params.domainFilter,
 					category: params.category,
 					objective: params.objective,
-					availableProviders,
-					defaultProvider,
+					availableProviders: bootstrap.availableProviders,
+					defaultProvider: bootstrap.defaultProvider,
 					searchProvider,
 					configDefaultProvider: providerFromConfig ? searchProvider : undefined,
 					summaryModels: summaryModelChoices.summaryModels,
 					defaultSummaryModel: summaryModelChoices.defaultSummaryModel,
-					timeoutSeconds: curatorTimeoutSeconds,
+					timeoutSeconds: bootstrap.timeoutSeconds,
 					proxy: typeof params.proxy === "string" ? params.proxy : undefined,
 					onUpdate: onUpdate as PendingCurate["onUpdate"],
 					signal,
-					abortSearches: () => {
-						if (!searchAbort.signal.aborted) searchAbort.abort();
-					},
+					abortSearches: () => searchAbort.abort(),
 					finish: () => {},
 					cancel: () => {},
 				};
@@ -1674,10 +1578,7 @@ export default function (pi: ExtensionAPI) {
 						const failedProvider = toCuratorProvider(requestedProvider);
 						searchResults.set(qi, { query, answer: "", results: [], error: message, provider: failedProvider });
 						resultSlots.set(qi, qi);
-						const curator = activeCurators.get(callId);
-						if (curator) {
-							curator.pushError(qi, message, failedProvider, { query, slotIndex: qi });
-						}
+						activeCurators.get(callId)?.pushError(qi, message, failedProvider, { query, slotIndex: qi });
 					} finally {
 						completedSearches++;
 						if (!signal?.aborted && !cancelled && !searchAbort.signal.aborted) {
@@ -1740,12 +1641,7 @@ export default function (pi: ExtensionAPI) {
 						content: [{ type: "text", text: "Generating summary..." }],
 						details: { phase: "generating-summary", progress: 1 },
 					});
-					const summaryContext: SummaryGenerationContext = {
-						model: ctx.model,
-						modelRegistry: ctx.modelRegistry,
-						sessionManager: ctx.sessionManager,
-						scopedModels: ctx.scopedModels,
-					};
+					const summaryContext = summaryContextOf(ctx);
 					const summaryModelChoices = await loadSummaryModelChoices(summaryContext);
 					const generated = await generateSummaryDraft(
 						searchResults,
@@ -1768,25 +1664,16 @@ export default function (pi: ExtensionAPI) {
 		},
 
 		renderCall(args, theme) {
-			const input = args as { query?: unknown; queries?: unknown };
-			const rawQueryList: unknown[] = Array.isArray(input.queries) && input.queries.length > 0
-				? input.queries
-				: (input.query !== undefined ? expandQueryString(input.query) : []);
-			const queryList = normalizeQueryList(rawQueryList);
+			const queryList = queryListFromParams(args);
 			if (queryList.length === 0) {
 				return new Text(theme.fg("toolTitle", theme.bold("search ")) + theme.fg("error", "(no query)"), 0, 0);
 			}
 			if (queryList.length === 1) {
-				const q = queryList[0];
-				return new Text(theme.fg("toolTitle", theme.bold("search ")) + theme.fg("accent", `"${q}"`), 0, 0);
+				return new Text(theme.fg("toolTitle", theme.bold("search ")) + theme.fg("accent", `"${queryList[0]}"`), 0, 0);
 			}
 			const lines = [theme.fg("toolTitle", theme.bold("search ")) + theme.fg("accent", `${queryList.length} queries`)];
-			for (const q of queryList.slice(0, 5)) {
-				lines.push(theme.fg("muted", `  "${q}"`));
-			}
-			if (queryList.length > 5) {
-				lines.push(theme.fg("muted", `  ... and ${queryList.length - 5} more`));
-			}
+			for (const q of queryList.slice(0, 5)) lines.push(theme.fg("muted", `  "${q}"`));
+			if (queryList.length > 5) lines.push(theme.fg("muted", `  ... and ${queryList.length - 5} more`));
 			return new Text(lines.join("\n"), 0, 0);
 		},
 
@@ -1850,28 +1737,18 @@ export default function (pi: ExtensionAPI) {
 							? "summary draft ready; approve in browser..."
 							: "waiting for summary approval in browser...";
 					const lines = [theme.fg("accent", phaseText)];
-					if (details?.curatorUrl) {
-						lines.push(theme.fg("muted", `  ${details.curatorUrl}`));
-					}
+					if (details?.curatorUrl) lines.push(theme.fg("muted", `  ${details.curatorUrl}`));
 					const timeout = typeof details?.timeoutSeconds === "number" ? details.timeoutSeconds : undefined;
 					const shortcut = typeof details?.shortcut === "string" ? details.shortcut : curateKey;
-					if (timeout) {
-						lines.push(theme.fg("dim", `  auto-submits after ${timeout}s idle; ${shortcut} reopens`));
-					} else {
-						lines.push(theme.fg("dim", `  ${shortcut} reopens`));
-					}
+					lines.push(theme.fg("dim", timeout ? `  auto-submits after ${timeout}s idle; ${shortcut} reopens` : `  ${shortcut} reopens`));
 					return new Text(lines.join("\n"), 0, 0);
 				}
 				if (details?.phase === "searching") {
-					const progress = details?.progress ?? 0;
-					const bar = "\u2588".repeat(Math.floor(progress * 10)) + "\u2591".repeat(10 - Math.floor(progress * 10));
 					const query = details?.currentQuery || "";
 					const display = query.length > 40 ? query.slice(0, 37) + "..." : query;
-					return new Text(theme.fg("accent", `[${bar}] ${display}`), 0, 0);
+					return new Text(theme.fg("accent", `[${progressBar(details?.progress)}] ${display}`), 0, 0);
 				}
-				const progress = details?.progress ?? 0;
-				const bar = "\u2588".repeat(Math.floor(progress * 10)) + "\u2591".repeat(10 - Math.floor(progress * 10));
-				return new Text(theme.fg("accent", `[${bar}] ${details?.phase || "searching"}`), 0, 0);
+				return new Text(theme.fg("accent", `[${progressBar(details?.progress)}] ${details?.phase || "searching"}`), 0, 0);
 			}
 
 			// Pi builds the result itself, with empty details, when it refuses the call (a schema error, or
@@ -1881,16 +1758,13 @@ export default function (pi: ExtensionAPI) {
 			}
 
 			if (details?.error) {
-				// Expandable Ctrl+O diagnostics: which queries completed, per-query errors,
-				// browser connection state, cancel reason. See render-search-error.ts.
 				const plan = buildSearchErrorPlan(details as SearchErrorDetails);
 				if (plan) return renderSearchErrorPlan(plan, expanded, theme);
 				return new Text(theme.fg("error", `Error: ${details.error}`), 0, 0);
 			}
 
-			let statusLine: string;
 			const queryInfo = details?.queryCount === 1 ? "" : `${details?.successfulQueries}/${details?.queryCount} queries, `;
-			statusLine = theme.fg("success", `${queryInfo}${details?.totalResults ?? 0} sources`);
+			let statusLine = theme.fg("success", `${queryInfo}${details?.totalResults ?? 0} sources`);
 			if (details?.curated && details?.curatedFrom) {
 				statusLine += theme.fg("muted", ` (${details.queryCount}/${details.curatedFrom} queries curated)`);
 			}
@@ -1903,25 +1777,19 @@ export default function (pi: ExtensionAPI) {
 			// Build expanded lines first so collapsed view can reference total count
 			const lines = [statusLine];
 			if (details?.summary?.text) {
-				lines.push("");
-				lines.push(theme.fg("accent", `── Summary (${details.summary.workflow}) ` + "─".repeat(32)));
-				lines.push("");
-				for (const line of details.summary.text.split("\n")) {
-					lines.push(`  ${line}`);
-				}
-				lines.push("");
+				const { summary } = details;
+				lines.push("", theme.fg("accent", `── Summary (${summary.workflow}) ` + "─".repeat(32)), "");
+				for (const line of summary.text.split("\n")) lines.push(`  ${line}`);
 				const metaParts = [
-					details.summary.model ? `model=${details.summary.model}` : "model=deterministic",
-					`duration=${details.summary.durationMs}ms`,
-					`tokens~${details.summary.tokenEstimate}`,
-					details.summary.fallbackUsed ? "fallback=true" : "fallback=false",
-					details.summary.phase ? `phase=${details.summary.phase}` : "",
-					details.summary.edited ? "edited=true" : "edited=false",
+					summary.model ? `model=${summary.model}` : "model=deterministic",
+					`duration=${summary.durationMs}ms`,
+					`tokens~${summary.tokenEstimate}`,
+					summary.fallbackUsed ? "fallback=true" : "fallback=false",
+					summary.phase ? `phase=${summary.phase}` : "",
+					summary.edited ? "edited=true" : "edited=false",
+					summary.fallbackReason ? `reason=${summary.fallbackReason}` : "",
 				];
-				if (details.summary.fallbackReason) {
-					metaParts.push(`reason=${details.summary.fallbackReason}`);
-				}
-				lines.push(theme.fg("dim", "  " + metaParts.filter(Boolean).join(" · ")));
+				lines.push("", theme.fg("dim", "  " + metaParts.filter(Boolean).join(" · ")));
 			}
 
 			const queryDetails = details?.curatedQueries;
@@ -1941,9 +1809,7 @@ export default function (pi: ExtensionAPI) {
 						lines.push(theme.fg("error", `  ${cq.error}`));
 					} else if (cq.answer) {
 						lines.push("");
-						for (const line of cq.answer.split("\n")) {
-							lines.push(`  ${line}`);
-						}
+						for (const line of cq.answer.split("\n")) lines.push(`  ${line}`);
 					}
 
 					if (cq.sources.length > 0) {
@@ -2123,35 +1989,19 @@ export default function (pi: ExtensionAPI) {
 				lines.push(theme.fg("toolTitle", theme.bold("fetch ")) + theme.fg("accent", urlList[0]));
 			} else {
 				lines.push(theme.fg("toolTitle", theme.bold("fetch ")) + theme.fg("accent", `${urlList.length} URLs`));
-				for (const u of urlList.slice(0, 5)) {
-					lines.push(theme.fg("muted", "  " + u));
-				}
-				if (urlList.length > 5) {
-					lines.push(theme.fg("muted", `  ... and ${urlList.length - 5} more`));
-				}
+				for (const u of urlList.slice(0, 5)) lines.push(theme.fg("muted", "  " + u));
+				if (urlList.length > 5) lines.push(theme.fg("muted", `  ... and ${urlList.length - 5} more`));
 			}
-			if (mode && mode !== "readable") {
-				lines.push(theme.fg("dim", "  mode: ") + theme.fg("warning", mode));
-			}
-			if (timestamp) {
-				lines.push(theme.fg("dim", "  timestamp: ") + theme.fg("warning", timestamp));
-			}
-			if (typeof frames === "number") {
-				lines.push(theme.fg("dim", "  frames: ") + theme.fg("warning", String(frames)));
-			}
+			if (mode && mode !== "readable") lines.push(theme.fg("dim", "  mode: ") + theme.fg("warning", mode));
+			if (timestamp) lines.push(theme.fg("dim", "  timestamp: ") + theme.fg("warning", timestamp));
+			if (typeof frames === "number") lines.push(theme.fg("dim", "  frames: ") + theme.fg("warning", String(frames)));
 			if (prompt) {
 				const display = prompt.length > 250 ? prompt.slice(0, 247) + "..." : prompt;
 				lines.push(theme.fg("dim", "  prompt: ") + theme.fg("muted", `"${display}"`));
 			}
-			if (model) {
-				lines.push(theme.fg("dim", "  model: ") + theme.fg("warning", model));
-			}
-			if (answerModel) {
-				lines.push(theme.fg("dim", "  answer model: ") + theme.fg("warning", answerModel));
-			}
-			if (auth !== undefined) {
-				lines.push(theme.fg("dim", "  auth: ") + theme.fg("warning", auth === true ? "true" : auth));
-			}
+			if (model) lines.push(theme.fg("dim", "  model: ") + theme.fg("warning", model));
+			if (answerModel) lines.push(theme.fg("dim", "  answer model: ") + theme.fg("warning", answerModel));
+			if (auth !== undefined) lines.push(theme.fg("dim", "  auth: ") + theme.fg("warning", auth === true ? "true" : auth));
 			return new Text(lines.join("\n"), 0, 0);
 		},
 
@@ -2175,9 +2025,7 @@ export default function (pi: ExtensionAPI) {
 			};
 
 			if (isPartial) {
-				const progress = details?.progress ?? 0;
-				const bar = "\u2588".repeat(Math.floor(progress * 10)) + "\u2591".repeat(10 - Math.floor(progress * 10));
-				return new Text(theme.fg("accent", `[${bar}] ${details?.phase || "fetching"}`), 0, 0);
+				return new Text(theme.fg("accent", `[${progressBar(details?.progress)}] ${details?.phase || "fetching"}`), 0, 0);
 			}
 
 			if (details?.error) {
@@ -2243,9 +2091,7 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	if (getSearchContentEnabled) {
-		const maxInlineContentChars = getMaxInlineContentChars(initConfig);
-		pi.registerTool({
+	if (getSearchContentEnabled) pi.registerTool({
 		name: toolNames.getSearchContent,
 		label: "Get Search Content",
 		description: `Page through or search stored content from ${storedContentSources} by responseId.`,
@@ -2258,7 +2104,7 @@ export default function (pi: ExtensionAPI) {
 			url: Type.Optional(Type.String()),
 			urlIndex: Type.Optional(Type.Integer({ minimum: 0 })),
 			offset: Type.Optional(Type.Integer({ minimum: 0 })),
-			limit: Type.Optional(Type.Integer({ minimum: 1, maximum: maxInlineContentChars, description: `Characters to return (max ${maxInlineContentChars})` })),
+			limit: Type.Optional(Type.Integer({ minimum: 1, maximum: coreSettings.maxInlineContentChars, description: `Characters to return (max ${coreSettings.maxInlineContentChars})` })),
 			findText: Type.Optional(Type.Union([
 				Type.String({ minLength: 1, maxLength: 500 }),
 				Type.Array(Type.String({ minLength: 1, maxLength: 500 }), { maxItems: 10 }),
@@ -2348,7 +2194,6 @@ export default function (pi: ExtensionAPI) {
 			return new Text(statusLine + "\n" + theme.fg("dim", preview), 0, 0);
 		},
 	});
-	}
 
 	// Deferred tools are never declared on registration, so web_enable must stay the model's route
 	// to them: auto's eager path would leave a session with neither the tools nor the loader.
@@ -2367,10 +2212,7 @@ export default function (pi: ExtensionAPI) {
 			const commandCallId = `cmd:${sessionToken}`;
 			closeCurator(commandCallId);
 
-			const raw = args.trim();
-			const queries = raw.length > 0
-				? normalizeQueryList(raw.split(","))
-				: [];
+			const queries = normalizeQueryList(args.split(","));
 
 			let bootstrap: CuratorBootstrap;
 			try {
@@ -2380,10 +2222,6 @@ export default function (pi: ExtensionAPI) {
 				ctx.ui.notify(`Failed to load web search config: ${message}`, "error");
 				return;
 			}
-			const availableProviders = bootstrap.availableProviders;
-			const initialProvider = bootstrap.defaultProvider;
-			const curatorTimeoutSeconds = bootstrap.timeoutSeconds;
-			let currentProvider: SearchProvider = initialProvider;
 			const commandConfig = loadConfig();
 			const rawSearchProvider = normalizeProviderInput(
 				commandConfig.searchProvider ?? commandConfig.provider ?? "auto",
@@ -2391,15 +2229,10 @@ export default function (pi: ExtensionAPI) {
 			) ?? "auto";
 			let currentSearchProvider: SearchProviderSelection = Array.isArray(rawSearchProvider)
 				? rawSearchProvider
-				: rawSearchProvider === "auto" ? "auto" : initialProvider;
+				: rawSearchProvider === "auto" ? "auto" : bootstrap.defaultProvider;
 			// A curator provider pick replaces currentSearchProvider with a string, which stays strict.
 			const configDefaultProvider = currentSearchProvider;
-			const summaryContext: SummaryGenerationContext = {
-				model: ctx.model,
-				modelRegistry: ctx.modelRegistry,
-				sessionManager: ctx.sessionManager,
-				scopedModels: ctx.scopedModels,
-			};
+			const summaryContext = summaryContextOf(ctx);
 			const summaryModelChoices = await loadSummaryModelChoices(summaryContext);
 
 			ctx.ui.notify("Opening web search curator...", "info");
@@ -2410,13 +2243,9 @@ export default function (pi: ExtensionAPI) {
 			let commandHandle: CuratorServerHandle | null = null;
 			const isCommandActive = () => commandHandle !== null && activeCurators.get(commandCallId) === commandHandle;
 
-			function sendFollowUpFromReturn(payload: ReturnType<typeof buildSearchReturn>) {
-				pi.sendMessage({
-					customType: "web-search-results",
-					content: payload.content,
-					display: true,
-					details: payload.details,
-				}, { triggerTurn: true, deliverAs: "followUp" });
+			function sendCuratedFollowUp(submitted: CuratorSubmission) {
+				const { content, details } = buildCuratedReturn(submitted, collected, { includeContent: false });
+				pi.sendMessage({ customType: "web-search-results", content, display: true, details }, { triggerTurn: true, deliverAs: "followUp" });
 			}
 
 			try {
@@ -2426,18 +2255,16 @@ export default function (pi: ExtensionAPI) {
 						queries,
 						initialResultIndexCapacity: curatorResultIndexCapacity(queries.length),
 						sessionToken,
-						timeout: curatorTimeoutSeconds,
-						availableProviders,
-						defaultProvider: initialProvider,
+						timeout: bootstrap.timeoutSeconds,
+						availableProviders: bootstrap.availableProviders,
+						defaultProvider: bootstrap.defaultProvider,
 						searchProvider: toCuratorProvider(currentSearchProvider) ?? "auto",
 						summaryModels: summaryModelChoices.summaryModels,
 						defaultSummaryModel: summaryModelChoices.defaultSummaryModel,
 					},
 					{
 						async onSummarize(selectedQueryIndices, summarizeSignal, model, feedback) {
-							if (commandHandle && !isCommandActive()) {
-								throw new Error("Curator session is no longer active.");
-							}
+							if (commandHandle && !isCommandActive()) throw new Error("Curator session is no longer active.");
 							return generateSummaryForSelectedIndices(
 								selectedQueryIndices,
 								collected,
@@ -2451,52 +2278,20 @@ export default function (pi: ExtensionAPI) {
 							if (commandHandle && !isCommandActive()) return;
 							aborted = true;
 							searchAbort.abort();
-							const filtered = payload.selectedQueryIndices.length > 0
-								? filterByQueryIndices(payload.selectedQueryIndices, collected)
-								: collectAllResultsAndUrls(collected);
-							const base: SearchReturnOptions = {
-								queryList: filtered.results.map(r => r.query),
-								results: filtered.results,
-								urls: filtered.urls,
-								includeContent: false,
-								curated: true,
-								curatedFrom: collected.size,
-							};
-							if (!payload.rawResults) {
-								const resolvedSummary = resolveSummaryForSubmit(payload, collected);
-								base.workflow = "summary-review";
-								base.approvedSummary = resolvedSummary.approvedSummary;
-								base.summaryMeta = resolvedSummary.summaryMeta;
-							}
-							sendFollowUpFromReturn(buildSearchReturn(base));
+							sendCuratedFollowUp(payload);
 							closeCurator(commandCallId);
 						},
 						onCancel(reason) {
 							if (commandHandle && !isCommandActive()) return;
 							aborted = true;
 							searchAbort.abort();
-							if (reason === "timeout") {
-								const all = collectAllResultsAndUrls(collected);
-								const resolvedSummary = resolveSummaryForSubmit({ selectedQueryIndices: [], summary: undefined, summaryMeta: undefined }, collected);
-								sendFollowUpFromReturn(buildSearchReturn({
-									queryList: all.results.map(r => r.query),
-									results: all.results,
-									urls: all.urls,
-									includeContent: false,
-									curated: true,
-									curatedFrom: collected.size,
-									workflow: "summary-review",
-									approvedSummary: resolvedSummary.approvedSummary,
-									summaryMeta: resolvedSummary.summaryMeta,
-								}));
-							}
+							if (reason === "timeout") sendCuratedFollowUp({ selectedQueryIndices: [] });
 							closeCurator(commandCallId);
 						},
 						onProviderChange(provider) {
 							if (commandHandle && !isCommandActive()) return;
 							const normalized = normalizeProviderInput(provider);
 							if (!normalized || normalized === "auto" || Array.isArray(normalized)) return;
-							currentProvider = normalized;
 							currentSearchProvider = normalized;
 							try {
 								saveConfig({ provider: normalized });
@@ -2507,9 +2302,7 @@ export default function (pi: ExtensionAPI) {
 						},
 						async onAddSearch(query, provider) {
 							return runWithProxy(undefined, async () => {
-								if (commandHandle && !isCommandActive()) {
-									throw new Error("Curator session is no longer active.");
-								}
+								if (commandHandle && !isCommandActive()) throw new Error("Curator session is no longer active.");
 								const requestedProvider = resolveCuratorSearchProvider(provider, currentSearchProvider);
 								const response = await search(query, {
 									provider: requestedProvider,
@@ -2517,9 +2310,7 @@ export default function (pi: ExtensionAPI) {
 									signal: searchAbort.signal,
 									extensionContext: ctx,
 								});
-								if (commandHandle && !isCommandActive()) {
-									throw new Error("Curator session is no longer active.");
-								}
+								if (commandHandle && !isCommandActive()) throw new Error("Curator session is no longer active.");
 								return toCuratorSearchEntries(response);
 							});
 						},
@@ -2530,9 +2321,7 @@ export default function (pi: ExtensionAPI) {
 							}
 						},
 						async onRewriteQuery(query, rewriteSignal) {
-							if (commandHandle && !isCommandActive()) {
-								throw new Error("Curator session is no longer active.");
-							}
+							if (commandHandle && !isCommandActive()) throw new Error("Curator session is no longer active.");
 							return rewriteSearchQuery(query, summaryContext, rewriteSignal, readHelperModelKey("queryRewriteModel"));
 						},
 					},
@@ -2545,6 +2334,7 @@ export default function (pi: ExtensionAPI) {
 					ctx.ui.notify(`Search curator is running. Open manually: ${handle.url}`, "info");
 				} else {
 					const open = platform() === "darwin" ? await getGlimpseOpen() : null;
+					let opened = false;
 					if (open) {
 						try {
 							const win = openInGlimpse(open, handle.url, "Search Curator");
@@ -2555,17 +2345,14 @@ export default function (pi: ExtensionAPI) {
 									closeCurator(commandCallId);
 								}
 							});
+							opened = true;
 						} catch (err) {
 							const message = err instanceof Error ? err.message : String(err);
 							console.error(`Failed to open Glimpse curator window: ${message}`);
 							glimpseWins.delete(commandCallId);
-							try {
-								await openInBrowser(pi, handle.url);
-							} catch (browserErr) {
-								browserOpenError = browserErr instanceof Error ? browserErr.message : String(browserErr);
-							}
 						}
-					} else {
+					}
+					if (!opened) {
 						try {
 							await openInBrowser(pi, handle.url);
 						} catch (browserErr) {
@@ -2777,7 +2564,7 @@ export default function (pi: ExtensionAPI) {
 			if (!cookies) {
 				const diagnostic = getGeminiWebAvailabilityDiagnostic();
 				const diagnosticDetails = getGeminiWebAvailabilityDiagnosticDetails();
-				const attempted = formatCookieAttempts(diagnosticDetails?.attempts ?? []);
+				const attempted = (diagnosticDetails?.attempts ?? []).map(({ browser, profile, status }) => `${browser}/${profile} (${status})`).join(", ");
 				text = diagnostic
 					? `Gemini Web is unavailable: ${diagnostic}${attempted ? ` Attempted browser profiles: ${attempted}.` : ""}`
 					: `Gemini Web is unavailable. ${browserCookieAccessHint()}.`;
@@ -2800,10 +2587,6 @@ export default function (pi: ExtensionAPI) {
 			send(text, details);
 		},
 	});
-
-	function formatCookieAttempts(attempts: { browser: string; profile: string; status: string }[]): string {
-		return attempts.map(({ browser, profile, status }) => `${browser}/${profile} (${status})`).join(", ");
-	}
 
 	if (isCommandEnabled(initConfig, "search")) pi.registerCommand("search", {
 		description: "Browse stored web search results",
@@ -2837,8 +2620,7 @@ export default function (pi: ExtensionAPI) {
 			const selected = results.find((r) => r.id.startsWith(match[1]));
 			if (!selected) return;
 
-			const actions = ["View details", "Delete"];
-			const action = await ctx.ui.select(`Result ${selected.id.slice(0, 6)}`, actions);
+			const action = await ctx.ui.select(`Result ${selected.id.slice(0, 6)}`, ["View details", "Delete"]);
 
 			if (action === "Delete") {
 				deleteHeldResult(selected.id);
@@ -2848,26 +2630,18 @@ export default function (pi: ExtensionAPI) {
 				let info = `ID: ${selected.id}\nType: ${selected.type}\nAge: ${Math.floor((Date.now() - selected.timestamp) / 60000)}m\n\n`;
 				if (selected.type === "search" && selected.queries) {
 					info += "Queries:\n";
-					const queries = selected.queries.slice(0, 10);
-					for (const q of queries) {
-						info += `- "${q.query}" (${q.results.length} results)\n`;
-					}
-					if (selected.queries.length > 10) {
-						info += `... and ${selected.queries.length - 10} more\n`;
-					}
+					for (const q of selected.queries.slice(0, 10)) info += `- "${q.query}" (${q.results.length} results)\n`;
+					if (selected.queries.length > 10) info += `... and ${selected.queries.length - 10} more\n`;
 				}
 				if (selected.type === "fetch" && (selected.urls || selected.urlMetadata)) {
 					info += "URLs:\n";
 					const urlItems = selected.urls ?? selected.urlMetadata ?? [];
-					const urls = urlItems.slice(0, 10);
-					for (const u of urls) {
+					for (const u of urlItems.slice(0, 10)) {
 						const urlDisplay = u.url.length > 50 ? u.url.slice(0, 47) + "..." : u.url;
 						const contentLength = "content" in u ? u.content.length : u.contentLength;
 						info += `- ${urlDisplay} (${u.error || `${contentLength} chars`})\n`;
 					}
-					if (urlItems.length > 10) {
-						info += `... and ${urlItems.length - 10} more\n`;
-					}
+					if (urlItems.length > 10) info += `... and ${urlItems.length - 10} more\n`;
 				}
 				ctx.ui.notify(info, "info");
 			}

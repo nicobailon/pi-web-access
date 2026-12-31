@@ -1,44 +1,12 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "node:test";
-
-const extractUrl = new URL("../extract.ts", import.meta.url).href;
+import { extractPages } from "./extract-pages.mjs";
 
 const TITLE = "Closing the <body> tag";
 const SENTENCE = "This page is valid HTML, because the tags for these elements are optional, and browsers imply them. ";
 const paragraphs = ["First", "Second", "Third"].map((word) => `<p>${word} paragraph. ${SENTENCE.repeat(3)}</p>`).join("\n");
 const headContent = `<meta charset="utf-8">\n<title>${TITLE}</title>`;
 const nested = `<main><div>${paragraphs}</div></main>`;
-
-// Config is read once per process, so all pages of a call share one child.
-function extractPages(pages) {
-	const agentDir = mkdtempSync(join(tmpdir(), "pi-web-access-implied-tags-"));
-	try {
-		writeFileSync(join(agentDir, "web-search.json"), JSON.stringify({ fetchRouting: { providers: ["http"] } }));
-		const child = spawnSync(process.execPath, ["--input-type=module"], {
-			encoding: "utf8",
-			timeout: 60_000,
-			env: { ...process.env, PI_CODING_AGENT_DIR: agentDir, PAGES: JSON.stringify(pages) },
-			input: `
-				import { extractContent } from ${JSON.stringify(extractUrl)};
-				const results = {};
-				for (const [name, html] of Object.entries(JSON.parse(process.env.PAGES))) {
-					globalThis.fetch = async () => new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } });
-					const { title, content, error } = await extractContent("https://example.com/page", undefined, { lookup: async () => [{ address: "93.184.216.34", family: 4 }] });
-					results[name] = { title, content, error };
-				}
-				console.log(JSON.stringify(results));
-			`,
-		});
-		assert.equal(child.status, 0, child.stderr);
-		return JSON.parse(child.stdout);
-	} finally {
-		rmSync(agentDir, { recursive: true, force: true });
-	}
-}
 
 test("a page that omits html, head or body tags extracts like the page that has them", () => {
 	const results = extractPages({

@@ -53,7 +53,6 @@ export async function rewriteSearchQuery(
 	const usesRegistryComplete = !usesRegistryStreamSimple && typeof registry.complete === "function";
 	if (signal.aborted) throw new Error("Aborted");
 	const compat = usesRegistryStreamSimple || usesRegistryComplete ? undefined : await awaitWithAbort(import("@earendil-works/pi-ai/compat"), signal);
-	if (signal.aborted) throw new Error("Aborted");
 	const requestedThinkingLevel = resolveThinkingLevel(model, thinkingLevel);
 	const reasoning = requestedThinkingLevel !== "off" ? requestedThinkingLevel : undefined;
 	const context = {

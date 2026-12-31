@@ -26,7 +26,7 @@ import {
 } from "./gemini-search.ts";
 import { isOpenAISearchAvailable } from "./openai-search.ts";
 import type { SearchResult } from "./perplexity.ts";
-import { getWebSearchConfigPath, runWithProxy } from "./utils.ts";
+import { getWebSearchConfigPath, isRecord, runWithProxy } from "./utils.ts";
 import { getRetrievalOnlyPolicy, retrievalOnlyError, retrievalOnlyExhaustedError } from "./retrieval-only.ts";
 import { deleteResult, generateId, getResult, storeResult, type QueryResultData, type StoredSearchData } from "./storage.ts";
 import {
@@ -129,10 +129,8 @@ export function parseConfigRoot(raw: string): Record<string, unknown> {
 		const message = err instanceof Error ? err.message : String(err);
 		throw new Error(`Failed to parse ${WEB_SEARCH_CONFIG_PATH}: ${message}`);
 	}
-	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-		throw new Error(`Invalid config in ${WEB_SEARCH_CONFIG_PATH}: expected a JSON object`);
-	}
-	return parsed as Record<string, unknown>;
+	if (!isRecord(parsed)) throw new Error(`Invalid config in ${WEB_SEARCH_CONFIG_PATH}: expected a JSON object`);
+	return parsed;
 }
 
 export function loadConfig(): WebSearchConfig {
@@ -238,13 +236,7 @@ export function normalizeRecencyFilter(value: unknown): RecencyFilter | undefine
 }
 
 export function normalizeQueryList(queryList: unknown[]): string[] {
-	const normalized: string[] = [];
-	for (const query of queryList) {
-		if (typeof query !== "string") continue;
-		const trimmed = query.trim();
-		if (trimmed.length > 0) normalized.push(trimmed);
-	}
-	return normalized;
+	return queryList.filter((query): query is string => typeof query === "string").map((query) => query.trim()).filter(Boolean);
 }
 
 // Naming the parameters that arrived lets a model see that its query field was
@@ -261,31 +253,26 @@ export function noQueryResult(params: object): WebToolResult {
 	};
 }
 
-// Some local models serialize a multi-query list into the single-string `query`
-// field as a JSON array (query: "[\"a\", \"b\"]") instead of using the
-// `queries` parameter. Forwarding that raw string verbatim makes every backend
-// search for the literal array text and return zero results, with no signal to
-// the model that its argument shape was wrong. Expand a string that parses as a
-// JSON array of strings so each element is searched independently.
+// Some local models send a query list in `query` as a JSON array string (query: "[\"a\", \"b\"]").
+// Searched verbatim it finds nothing, and the model never learns why, so each string is searched.
 export function expandQueryString(query: unknown): string[] {
 	if (typeof query !== "string") return [];
 	const trimmed = query.trim();
 	if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
 		try {
 			const parsed: unknown = JSON.parse(trimmed);
-			// Only expand an unambiguously string-only array. Mixed or non-string
-			// arrays are kept as the literal query so we never silently drop
-			// members or collapse them into an empty search.
-			if (Array.isArray(parsed) && parsed.every((entry): entry is string => typeof entry === "string")) {
-				return parsed
-					.map((entry) => entry.trim())
-					.filter((entry) => entry.length > 0);
-			}
+			// A mixed or non-string array stays one literal query, so no member is dropped.
+			if (Array.isArray(parsed) && parsed.every((entry) => typeof entry === "string")) return normalizeQueryList(parsed);
 		} catch {
 			// Not JSON — treat as a literal query string.
 		}
 	}
 	return [query];
+}
+
+/** The queries of a web_search call: `queries` when it lists any, else the older single `query`. */
+export function queryListFromParams(params: { queries?: unknown; query?: unknown }): string[] {
+	return normalizeQueryList(Array.isArray(params.queries) && params.queries.length > 0 ? params.queries : expandQueryString(params.query));
 }
 
 let extractModulePromise: Promise<typeof import("./extract.ts")> | undefined;
@@ -337,7 +324,7 @@ const MAX_INLINE_CONTENT_CHARS = 200_000;
 
 export function getMaxInlineContentChars(config = loadConfig()): number {
 	const value = config.maxInlineContentChars;
-	if (typeof value !== "number" || !Number.isFinite(value) || !Number.isInteger(value) || value < MIN_INLINE_CONTENT_CHARS) {
+	if (typeof value !== "number" || !Number.isInteger(value) || value < MIN_INLINE_CONTENT_CHARS) {
 		return DEFAULT_MAX_INLINE_CONTENT_CHARS;
 	}
 	return Math.min(value, MAX_INLINE_CONTENT_CHARS);
@@ -466,9 +453,7 @@ function formatSourceCheckResult(artifact: ResearchArtifact, getSearchContentToo
 	const assessment = artifact.claims?.[0];
 	const lines = [`# Source check: ${artifact.query}`, ""];
 	if (assessment) {
-		lines.push(`**Status:** ${assessment.status} (confidence ${assessment.confidence.toFixed(2)})`);
-		lines.push(`**Rationale:** ${assessment.rationale}`);
-		lines.push("");
+		lines.push(`**Status:** ${assessment.status} (confidence ${assessment.confidence.toFixed(2)})`, `**Rationale:** ${assessment.rationale}`, "");
 	}
 	if (artifact.sources.length > 0) {
 		lines.push("## Sources");
@@ -500,14 +485,8 @@ function formatSourceCheckResult(artifact: ResearchArtifact, getSearchContentToo
 
 function duplicateQuerySet(results: QueryResultData[]): Set<string> {
 	const counts = new Map<string, number>();
-	for (const result of results) {
-		counts.set(result.query, (counts.get(result.query) ?? 0) + 1);
-	}
-	const duplicates = new Set<string>();
-	for (const [query, count] of counts) {
-		if (count > 1) duplicates.add(query);
-	}
-	return duplicates;
+	for (const { query } of results) counts.set(query, (counts.get(query) ?? 0) + 1);
+	return new Set([...counts].filter(([, count]) => count > 1).map(([query]) => query));
 }
 
 function formatQueryHeader(query: string, provider: string | undefined, duplicateQueries: Set<string>): string {
@@ -525,9 +504,7 @@ function formatFullResults(queryData: QueryResultData): string {
 	let output = `## Results for: "${queryData.query}"\n\n`;
 	const providers = queryData.providers ?? (queryData.provider ? [queryData.provider] : []);
 	if (providers.length > 0) output += `**Provider${providers.length === 1 ? "" : "s"}:** ${providers.join(", ")}\n\n`;
-	if (queryData.answer) {
-		output += `${queryData.answer}\n\n---\n\n`;
-	}
+	if (queryData.answer) output += `${queryData.answer}\n\n---\n\n`;
 	for (const r of queryData.results) {
 		output += `### ${r.title}\n${r.url}${r.snippet ? `\n\n${r.snippet}` : ""}\n\n`;
 	}
@@ -791,26 +768,15 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 		return modelRegistry ? { ...built, modelRegistry } : built;
 	}
 
-	function storeFetchResult(responseId: string, data: FetchedContentData, authProfile?: AuthFetchProfile): boolean {
-		if (authProfile?.cache === "off") return false;
-		host.storeFetchedContent(responseId, data);
-		return true;
-	}
-
 	function storeAndPublishSearch(results: QueryResultData[]): string {
 		const id = generateId();
-		const data: StoredSearchData = {
-			id, type: "search", timestamp: Date.now(), queries: results,
-		};
+		const data: StoredSearchData = { id, type: "search", timestamp: Date.now(), queries: results };
 		storeResult(id, data);
 		host.publishResult?.(data);
 		return id;
 	}
 
 	function buildSearchReturn(opts: SearchReturnOptions): WebToolResult {
-		const sc = opts.results.filter(r => !r.error).length;
-		const tr = opts.results.reduce((sum, r) => sum + r.results.length, 0);
-
 		const hasApprovedSummary = typeof opts.approvedSummary === "string" && opts.approvedSummary.trim().length > 0;
 		const maxInlineContentChars = settings.maxInlineContentChars;
 		let output = "";
@@ -843,13 +809,7 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 		let fetchId: string | null = null;
 		if (hasInlineReady && opts.inlineContent) {
 			fetchId = generateId();
-			const data = {
-				id: fetchId,
-				type: "fetch",
-				timestamp: Date.now(),
-				urls: opts.inlineContent,
-			} satisfies FetchedContentData;
-			host.storeFetchedContent(fetchId, data);
+			host.storeFetchedContent(fetchId, { id: fetchId, type: "fetch", timestamp: Date.now(), urls: opts.inlineContent });
 		} else if (opts.includeContent) {
 			fetchId = host.startBackgroundFetch?.(opts.urls, opts.proxy, opts.inlineContent, opts.modelRegistry) ?? null;
 		}
@@ -893,8 +853,8 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 			details: {
 				queries: opts.queryList,
 				queryCount: opts.queryList.length,
-				successfulQueries: sc,
-				totalResults: tr,
+				successfulQueries: opts.results.filter(r => !r.error).length,
+				totalResults: opts.results.reduce((sum, r) => sum + r.results.length, 0),
 				includeContent: opts.includeContent,
 				fetchId,
 				fetchUrls: isBackgroundFetch ? opts.urls : undefined,
@@ -940,16 +900,12 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 	async function webSearch(params: WebSearchParams, signal?: AbortSignal, call: WebSearchCallOptions = {}): Promise<WebToolResult> {
 		const model = validateSearchModelOverride(params.provider, params.model);
 		const { extensionContext: ctx, onUpdate, browserCookieConsent } = call;
-		return runWithProxy(typeof params.proxy === "string" ? params.proxy : undefined, async () => {
-			const rawQueryList: unknown[] = Array.isArray(params.queries) && params.queries.length > 0
-				? params.queries
-				: (params.query !== undefined ? expandQueryString(params.query) : []);
-			const queryList = normalizeQueryList(rawQueryList);
+		const proxy = typeof params.proxy === "string" ? params.proxy : undefined;
+		return runWithProxy(proxy, async () => {
+			const queryList = queryListFromParams(params);
 			const recencyFilter = normalizeRecencyFilter(params.recencyFilter);
 
-			if (queryList.length === 0) {
-				return noQueryResult(params);
-			}
+			if (queryList.length === 0) return noQueryResult(params);
 
 			let completedSearches = 0;
 			const allUrls: string[] = [];
@@ -985,9 +941,8 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 				} catch (err) {
 					if (signal?.aborted || isAbortError(err)) throw err;
 					const message = err instanceof Error ? err.message : String(err);
-					const requestedProvider = toCuratorProvider(resolvedProvider);
 					return {
-						result: { query, answer: "", results: [], error: message, provider: requestedProvider } satisfies QueryResultData,
+						result: { query, answer: "", results: [], error: message, provider: toCuratorProvider(resolvedProvider) } satisfies QueryResultData,
 						inlineContent: undefined,
 					};
 				} finally {
@@ -1020,8 +975,7 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 			let inlineContent = allInlineContent.length > 0 ? allInlineContent : undefined;
 			if (params.includeContent && (call.awaitContent || !host.startBackgroundFetch) && allUrls.length > 0 && !hasFullInlineCoverage(allUrls, inlineContent)) {
 				// Hosts without background notifications, and calls that ask to, wait for the same page fetch instead.
-				const proxy = typeof params.proxy === "string" ? params.proxy : undefined;
-				const fetched = await fetchUncoveredContent(allUrls, inlineContent, urls => fetchAllContent(urls, signal, fetchOptions(undefined, proxy, call.extensionContext?.modelRegistry)));
+				const fetched = await fetchUncoveredContent(allUrls, inlineContent, urls => fetchAllContent(urls, signal, fetchOptions(undefined, proxy, ctx?.modelRegistry)));
 				signal?.throwIfAborted();
 				inlineContent = stripThumbnails(fetched);
 			}
@@ -1035,23 +989,22 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 				workflow: call.summarize ? "auto-summary" : undefined,
 				approvedSummary,
 				summaryMeta,
-				proxy: typeof params.proxy === "string" ? params.proxy : undefined,
-				modelRegistry: call.extensionContext?.modelRegistry,
+				proxy,
+				modelRegistry: ctx?.modelRegistry,
 			});
 		});
 	}
 
 	async function sourceCheck(params: SourceCheckParams, signal?: AbortSignal, call: WebToolCallOptions = {}): Promise<WebToolResult> {
 		const ctx = call.extensionContext;
-		return runWithProxy(typeof params.proxy === "string" ? params.proxy : undefined, async () => {
+		const proxy = typeof params.proxy === "string" ? params.proxy : undefined;
+		return runWithProxy(proxy, async () => {
 			const claim = typeof params.claim === "string" ? params.claim.trim() : "";
 			if (!claim) {
 				return { content: [{ type: "text", text: "Error: 'claim' is required." }], details: { error: "Missing claim" } };
 			}
 
-			const requestedQueries = Array.isArray(params.queries)
-				? params.queries.filter((query): query is string => typeof query === "string").map((query) => query.trim()).filter(Boolean)
-				: [];
+			const requestedQueries = Array.isArray(params.queries) ? normalizeQueryList(params.queries) : [];
 			const queries = (requestedQueries.length > 0 ? requestedQueries : [claim]).slice(0, 8);
 			const numResults = typeof params.numResults === "number" && Number.isFinite(params.numResults)
 				? Math.min(20, Math.max(1, Math.floor(params.numResults)))
@@ -1094,7 +1047,7 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 			if (params.fetchContent && results.length > 0) {
 				const urls = results.slice(0, 5).map((result) => result.url);
 				try {
-					fetched = await fetchAllContent(urls, signal, fetchOptions(undefined, typeof params.proxy === "string" ? params.proxy : undefined, call.extensionContext?.modelRegistry));
+					fetched = await fetchAllContent(urls, signal, fetchOptions(undefined, proxy, ctx?.modelRegistry));
 				} catch (err) {
 					if (signal?.aborted || isAbortError(err)) throw err;
 					fetched = urls.map((url) => ({ url, title: "", content: "", error: err instanceof Error ? err.message : String(err) }));
@@ -1111,12 +1064,7 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 			}), [claim]);
 			if (errors.length > 0) artifact.errors = errors;
 			storeResearchArtifact(artifact);
-			host.publishResult?.({
-				id: artifact.id,
-				type: "research",
-				timestamp: artifact.timestamp,
-				artifact,
-			});
+			host.publishResult?.({ id: artifact.id, type: "research", timestamp: artifact.timestamp, artifact });
 			return {
 				content: [{ type: "text", text: formatSourceCheckResult(artifact, getSearchContentEnabled ? toolNames.getSearchContent : null) }],
 				details: { responseId: artifact.id, artifact, sourceCount: artifact.sources.length, passageCount: artifact.passages.length, searchCount: queries.length },
@@ -1148,13 +1096,8 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 				: `Fetch mode "${mode}" is disabled by fetch.allowedModes.`;
 			return { content: [{ type: "text", text: `Error: ${error}` }], details: { error } };
 		}
-		// Aggregate all validation problems instead of failing on the first
-		// one, and check the URL first: a missing URL is the root cause of
-		// most retries, and naming the parameters that actually arrived helps
-		// tell dropped tool-call arguments (provider issue) apart from
-		// malformed ones (caller issue). Parameter-level normalization
-		// problems (mode, redirects, auth, proxy) are collected too, so one
-		// round-trip reports every fixable parameter at once.
+		// Report every problem in one reply, URL first: a missing URL causes most retries, and naming the
+		// parameters that arrived tells dropped arguments (provider issue) from malformed ones (caller issue).
 		const problems: string[] = [];
 		if (urlList.length === 0) {
 			problems.push("url" in params || "urls" in params
@@ -1251,13 +1194,8 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 			const totalChars = presentedResults.reduce((sum, r) => sum + r.content.length, 0);
 
 			const responseId = generateId();
-			const data = {
-				id: responseId,
-				type: "fetch",
-				timestamp: Date.now(),
-				urls: stripThumbnails(fetchResults),
-			} satisfies FetchedContentData;
-			const storedContent = storeFetchResult(responseId, data, authFetchProfile);
+			const storedContent = authFetchProfile?.cache !== "off";
+			if (storedContent) host.storeFetchedContent(responseId, { id: responseId, type: "fetch", timestamp: Date.now(), urls: stripThumbnails(fetchResults) });
 			const structuredContent = fetchStructuredContent(storedContent ? responseId : null, presentedResults);
 
 			if (extractions) {
@@ -1325,8 +1263,7 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 				const content: WebToolContent[] = [];
 				if (result.frames?.length) {
 					for (const frame of result.frames) {
-						content.push({ type: "image", data: frame.data, mimeType: frame.mimeType });
-						content.push({ type: "text", text: `Frame at ${frame.timestamp}` });
+						content.push({ type: "image", data: frame.data, mimeType: frame.mimeType }, { type: "text", text: `Frame at ${frame.timestamp}` });
 					}
 				} else if (result.thumbnail) {
 					content.push({ type: "image", data: result.thumbnail.data, mimeType: result.thumbnail.mimeType });
@@ -1425,6 +1362,46 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 			};
 		}
 
+		const findIn = (content: string, target: string, foundDetails: Record<string, unknown>, errorDetails: Record<string, unknown>, heading = ""): WebToolResult => {
+			const findMode = params.findMode ?? "case-insensitive";
+			try {
+				const { text, ...findDetails } = findContent(content, normalizeFindQueries(params.findText!), findMode);
+				return {
+					content: [{ type: "text", text: heading + text }],
+					details: { ...foundDetails, contentLength: content.length, findMode, ...findDetails },
+				};
+			} catch (err) {
+				const error = err instanceof Error ? err.message : String(err);
+				return {
+					content: [{ type: "text", text: `Unable to find ${formatInputValue(params.findText)} in ${target} for responseId ${formatInputValue(params.responseId)}: ${error}. Check findText and use a supported findMode.` }],
+					details: { error, ...errorDetails },
+				};
+			}
+		};
+		const offset = params.offset ?? 0;
+		const limit = params.limit ?? maxInlineContentChars;
+		const rangeError = (contentLength: number, target: string, container = ""): WebToolResult | undefined => {
+			if (!Number.isInteger(offset) || offset < 0) {
+				return {
+					content: [{ type: "text", text: `Invalid offset: received ${formatInputValue(offset)} for ${target}; offset must be a non-negative integer. Use 0 or a larger integer.` }],
+					details: { error: "Invalid offset", offset },
+				};
+			}
+			if (!Number.isInteger(limit) || limit <= 0 || limit > maxInlineContentChars) {
+				return {
+					content: [{ type: "text", text: `Invalid limit: received ${formatInputValue(limit)} for ${target}; limit must be an integer from 1 to ${maxInlineContentChars}. Use a value in that range.` }],
+					details: { error: "Invalid limit", limit, maxLimit: maxInlineContentChars },
+				};
+			}
+			if (offset > contentLength) {
+				return {
+					content: [{ type: "text", text: `Offset ${offset} is out of range for ${target}${container}. Received offset ${offset}; valid range is 0-${contentLength}. Use an offset within that range.` }],
+					details: { error: "Offset out of range", offset, contentLength },
+				};
+			}
+			return undefined;
+		};
+
 		if (data.type === "research") {
 			const artifact = getResearchArtifact(params.responseId);
 			if (!artifact) {
@@ -1435,41 +1412,10 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 			}
 			const serialized = JSON.stringify(artifact, null, 2);
 			if (params.findText !== undefined) {
-				try {
-					const found = findContent(serialized, normalizeFindQueries(params.findText), params.findMode ?? "case-insensitive");
-					const { text, ...findDetails } = found;
-					return {
-						content: [{ type: "text", text }],
-						details: { responseId: artifact.id, type: "research", contentLength: serialized.length, findMode: params.findMode ?? "case-insensitive", ...findDetails },
-					};
-				} catch (err) {
-					const error = err instanceof Error ? err.message : String(err);
-					return {
-						content: [{ type: "text", text: `Unable to find ${formatInputValue(params.findText)} in research artifact for responseId ${formatInputValue(params.responseId)}: ${error}. Check findText and use a supported findMode.` }],
-						details: { error, responseId: params.responseId, type: "research" },
-					};
-				}
+				return findIn(serialized, "research artifact", { responseId: artifact.id, type: "research" }, { responseId: params.responseId, type: "research" });
 			}
-			const offset = params.offset ?? 0;
-			const limit = params.limit ?? maxInlineContentChars;
-			if (!Number.isInteger(offset) || offset < 0) {
-				return {
-					content: [{ type: "text", text: `Invalid offset: received ${formatInputValue(offset)} for responseId ${formatInputValue(params.responseId)}; offset must be a non-negative integer. Use 0 or a larger integer.` }],
-					details: { error: "Invalid offset", offset },
-				};
-			}
-			if (!Number.isInteger(limit) || limit <= 0 || limit > maxInlineContentChars) {
-				return {
-					content: [{ type: "text", text: `Invalid limit: received ${formatInputValue(limit)} for responseId ${formatInputValue(params.responseId)}; limit must be an integer from 1 to ${maxInlineContentChars}. Use a value in that range.` }],
-					details: { error: "Invalid limit", limit, maxLimit: maxInlineContentChars },
-				};
-			}
-			if (offset > serialized.length) {
-				return {
-					content: [{ type: "text", text: `Offset ${offset} is out of range for responseId ${formatInputValue(params.responseId)}. Received offset ${offset}; valid range is 0-${serialized.length}. Use an offset within that range.` }],
-					details: { error: "Offset out of range", offset, contentLength: serialized.length },
-				};
-			}
+			const invalidRange = rangeError(serialized.length, `responseId ${formatInputValue(params.responseId)}`);
+			if (invalidRange) return invalidRange;
 			const { endOffset, text } = sliceWithContinuation(serialized, offset, limit, maxInlineContentChars, (end) =>
 				`\n\n---\nShowing chars ${offset}-${end} of ${serialized.length}. Use ${toolNames.getSearchContent}({ responseId: "${artifact.id}", offset: ${end}, limit: ${limit} }) for the next slice.`);
 			const hasMore = endOffset < serialized.length;
@@ -1524,42 +1470,11 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 
 			const fullResults = formatFullResults(queryData);
 			if (params.findText !== undefined) {
-				try {
-					const found = findContent(fullResults, normalizeFindQueries(params.findText), params.findMode ?? "case-insensitive");
-					const { text, ...findDetails } = found;
-					return {
-						content: [{ type: "text", text }],
-						details: { responseId: params.responseId, query: queryData.query, resultCount: queryData.results.length, contentLength: fullResults.length, findMode: params.findMode ?? "case-insensitive", ...findDetails },
-					};
-				} catch (err) {
-					const error = err instanceof Error ? err.message : String(err);
-					return {
-						content: [{ type: "text", text: `Unable to find ${formatInputValue(params.findText)} in query ${formatInputValue(queryData.query)} for responseId ${formatInputValue(params.responseId)}: ${error}. Check findText and use a supported findMode.` }],
-						details: { error, query: queryData.query },
-					};
-				}
+				return findIn(fullResults, `query ${formatInputValue(queryData.query)}`, { responseId: params.responseId, query: queryData.query, resultCount: queryData.results.length }, { query: queryData.query });
 			}
 
-			const offset = params.offset ?? 0;
-			const limit = params.limit ?? maxInlineContentChars;
-			if (!Number.isInteger(offset) || offset < 0) {
-				return {
-					content: [{ type: "text", text: `Invalid offset: received ${formatInputValue(offset)} for query ${formatInputValue(queryData.query)}; offset must be a non-negative integer. Use 0 or a larger integer.` }],
-					details: { error: "Invalid offset", offset },
-				};
-			}
-			if (!Number.isInteger(limit) || limit <= 0 || limit > maxInlineContentChars) {
-				return {
-					content: [{ type: "text", text: `Invalid limit: received ${formatInputValue(limit)} for query ${formatInputValue(queryData.query)}; limit must be an integer from 1 to ${maxInlineContentChars}. Use a value in that range.` }],
-					details: { error: "Invalid limit", limit, maxLimit: maxInlineContentChars },
-				};
-			}
-			if (offset > fullResults.length) {
-				return {
-					content: [{ type: "text", text: `Offset ${offset} is out of range for query ${formatInputValue(queryData.query)} in responseId ${formatInputValue(params.responseId)}. Received offset ${offset}; valid range is 0-${fullResults.length}. Use an offset within that range.` }],
-					details: { error: "Offset out of range", offset, contentLength: fullResults.length },
-				};
-			}
+			const invalidRange = rangeError(fullResults.length, `query ${formatInputValue(queryData.query)}`, ` in responseId ${formatInputValue(params.responseId)}`);
+			if (invalidRange) return invalidRange;
 			const queryIndex = data.queries.indexOf(queryData);
 			const { endOffset, text } = sliceWithContinuation(fullResults, offset, limit, maxInlineContentChars, (end) =>
 				`\n\n---\nShowing chars ${offset}-${end} of ${fullResults.length}. Use ${toolNames.getSearchContent}({ responseId: "${params.responseId}", queryIndex: ${queryIndex}, offset: ${end}, limit: ${limit} }) for the next slice.`);
@@ -1631,42 +1546,11 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 			}
 
 			if (params.findText !== undefined) {
-				try {
-					const found = findContent(urlData.content, normalizeFindQueries(params.findText), params.findMode ?? "case-insensitive");
-					const { text, ...findDetails } = found;
-					return {
-						content: [{ type: "text", text: `# ${urlData.title || urlData.url}\n\n${text}` }],
-						details: { url: urlData.url, title: urlData.title, contentLength: urlData.content.length, findMode: params.findMode ?? "case-insensitive", ...findDetails },
-					};
-				} catch (err) {
-					const error = err instanceof Error ? err.message : String(err);
-					return {
-						content: [{ type: "text", text: `Unable to find ${formatInputValue(params.findText)} in URL ${formatInputValue(urlData.url)} for responseId ${formatInputValue(params.responseId)}: ${error}. Check findText and use a supported findMode.` }],
-						details: { error, url: urlData.url },
-					};
-				}
+				return findIn(urlData.content, `URL ${formatInputValue(urlData.url)}`, { url: urlData.url, title: urlData.title }, { url: urlData.url }, `# ${urlData.title || urlData.url}\n\n`);
 			}
 
-			const offset = params.offset ?? 0;
-			const limit = params.limit ?? maxInlineContentChars;
-			if (!Number.isInteger(offset) || offset < 0) {
-				return {
-					content: [{ type: "text", text: `Invalid offset: received ${formatInputValue(offset)} for URL ${formatInputValue(urlData.url)}; offset must be a non-negative integer. Use 0 or a larger integer.` }],
-					details: { error: "Invalid offset", offset },
-				};
-			}
-			if (!Number.isInteger(limit) || limit <= 0 || limit > maxInlineContentChars) {
-				return {
-					content: [{ type: "text", text: `Invalid limit: received ${formatInputValue(limit)} for URL ${formatInputValue(urlData.url)}; limit must be an integer from 1 to ${maxInlineContentChars}. Use a value in that range.` }],
-					details: { error: "Invalid limit", limit, maxLimit: maxInlineContentChars },
-				};
-			}
-			if (offset > urlData.content.length) {
-				return {
-					content: [{ type: "text", text: `Offset ${offset} is out of range for URL ${formatInputValue(urlData.url)} in responseId ${formatInputValue(params.responseId)}. Received offset ${offset}; valid range is 0-${urlData.content.length}. Use an offset within that range.` }],
-					details: { error: "Offset out of range", offset, contentLength: urlData.content.length },
-				};
-			}
+			const invalidRange = rangeError(urlData.content.length, `URL ${formatInputValue(urlData.url)}`, ` in responseId ${formatInputValue(params.responseId)}`);
+			if (invalidRange) return invalidRange;
 
 			const endOffset = pageEnd(urlData.content, offset, Math.min(offset + limit, urlData.content.length));
 			const contentSlice = urlData.content.slice(offset, endOffset);
@@ -1745,11 +1629,9 @@ function combineUsage(first: Usage, second: Usage): Usage {
 	};
 }
 
-// Marks a final tool result as failed (`isError: true`) for both the Pi tools
-// and the MCP server. A result with details.error is an error, and so is a call
-// where nothing requested succeeded: every web_search query, every fetch_content
-// URL, or every source_check search failed. A working search with zero matches
-// is not.
+// Marks a failed tool result for the Pi tools and the MCP server. Besides details.error, a call where
+// nothing requested succeeded (every query, URL or source_check search failed) is an error; a working
+// search with zero matches is not.
 export function markToolError<T extends Omit<WebToolResult, "structuredContent">>(result: T): T {
 	const { error, queryCount, successfulQueries, urlCount, successful, searchCount, artifact } = result.details;
 	const nothingSucceeded = (typeof queryCount === "number" && queryCount > 0 && successfulQueries === 0)

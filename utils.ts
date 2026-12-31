@@ -16,21 +16,10 @@ export function getWebSearchConfigDir(): string {
 	if (explicitDir) return cachedWebSearchConfigDir = explicitDir;
 
 	const xdgConfigHome = process.env.XDG_CONFIG_HOME;
-	if (xdgConfigHome) {
-		const xdgDir = join(xdgConfigHome, "pi");
-		if (existsSync(join(xdgDir, "web-search.json"))) return cachedWebSearchConfigDir = xdgDir;
-
-		const legacyDir = join(homedir(), ".pi");
-		if (existsSync(join(legacyDir, "web-search.json"))) return cachedWebSearchConfigDir = legacyDir;
-		return cachedWebSearchConfigDir = xdgDir;
-	}
-	const agentDir = join(homedir(), ".pi", "agent");
-	if (existsSync(join(agentDir, "web-search.json"))) return cachedWebSearchConfigDir = agentDir;
-
+	const preferredDir = xdgConfigHome ? join(xdgConfigHome, "pi") : join(homedir(), ".pi", "agent");
 	const legacyDir = join(homedir(), ".pi");
-	if (existsSync(join(legacyDir, "web-search.json"))) return cachedWebSearchConfigDir = legacyDir;
-
-	return cachedWebSearchConfigDir = agentDir;
+	const hasConfig = (dir: string) => existsSync(join(dir, "web-search.json"));
+	return cachedWebSearchConfigDir = !hasConfig(preferredDir) && hasConfig(legacyDir) ? legacyDir : preferredDir;
 }
 
 export function getWebSearchConfigPath(): string {
@@ -206,17 +195,16 @@ export function resolveCuratorNetworkConfig(): CuratorNetworkConfig {
 	} catch {
 		return LOCAL_CURATOR_NETWORK_DEFAULTS;
 	}
-	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return LOCAL_CURATOR_NETWORK_DEFAULTS;
+	if (!isRecord(raw)) return LOCAL_CURATOR_NETWORK_DEFAULTS;
 
-	const curatorRemote = (raw as Record<string, unknown>).curatorRemote;
+	const { curatorRemote } = raw;
 	if (curatorRemote === true) return { enabled: true, host: hostname(), bind: "0.0.0.0" };
 
-	if (curatorRemote && typeof curatorRemote === "object" && !Array.isArray(curatorRemote)) {
-		const obj = curatorRemote as Record<string, unknown>;
+	if (isRecord(curatorRemote)) {
 		return {
 			enabled: true,
-			host: trimmedString(obj.host) ?? hostname(),
-			bind: trimmedString(obj.bind) ?? "0.0.0.0",
+			host: trimmedString(curatorRemote.host) ?? hostname(),
+			bind: trimmedString(curatorRemote.bind) ?? "0.0.0.0",
 		};
 	}
 
@@ -259,15 +247,8 @@ export function trimErrorText(text: string): string {
 	return text.replace(/\s+/g, " ").trim().slice(0, 200);
 }
 
-// The single source of the 1/7/30/365 policy: how far back each recencyFilter step reaches.
-// Providers format the cutoff their own way (full ISO timestamp, date-only, query clause, or day
-// count), so only the offset is shared.
-const RECENCY_OFFSET_DAYS: Record<RecencyFilter, number> = { day: 1, week: 7, month: 30, year: 365 };
-
-/** Days behind `now` that a recencyFilter step reaches back. */
-export function recencyOffsetDays(filter: RecencyFilter): number {
-	return RECENCY_OFFSET_DAYS[filter];
-}
+// How many days back each recencyFilter step reaches. Providers format the cutoff themselves.
+export const RECENCY_OFFSET_DAYS: Record<RecencyFilter, number> = { day: 1, week: 7, month: 30, year: 365 };
 
 /** The instant a recencyFilter step starts from, relative to the current time. */
 export function recencyCutoff(filter: RecencyFilter): Date {
@@ -338,10 +319,10 @@ function redactProxyUrl(value: string): string {
 export function parseCurlCommand(curl: unknown, label: string): string[] | null {
 	if (curl === undefined || curl === null) return null;
 	const command: unknown[] | null = typeof curl === "string" ? [curl] : Array.isArray(curl) ? curl : null;
-	if (!command || command.length === 0 || command.some((part) => typeof part !== "string" || part.trim().length === 0 || part.includes("\0"))) {
+	if (!command?.length || !command.every((part): part is string => typeof part === "string" && part.trim().length > 0 && !part.includes("\0"))) {
 		throw new Error(`${label} must be a command name or path, or a non-empty array of a command and its arguments`);
 	}
-	return command.map((part) => (part as string).trim());
+	return command.map((part) => part.trim());
 }
 
 function readProxyConfig() {
@@ -355,7 +336,7 @@ function readProxyConfig() {
 			const message = err instanceof Error ? err.message : String(err);
 			throw new Error(`Failed to load proxy config from ${path}: ${message}`);
 		}
-		if (raw && typeof raw === "object" && !Array.isArray(raw)) config = raw as typeof config;
+		if (isRecord(raw)) config = raw;
 	}
 	return config;
 }
@@ -421,8 +402,7 @@ export function isProxyBypassedUrl(url: URL): boolean {
 	const gceHost = process.env.GCE_METADATA_HOST?.trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "");
 	if (hostname === "metadata.google.internal" || hostname === "169.254.169.254" || (gceHost && noProxyEntryMatches(hostname, gceHost))) return true;
 	const noProxy = process.env.NO_PROXY || process.env.no_proxy;
-	if (noProxy && noProxy.split(",").some((entry) => noProxyEntryMatches(hostname, entry.trim()))) return true;
-	return false;
+	return Boolean(noProxy?.split(",").some((entry) => noProxyEntryMatches(hostname, entry.trim())));
 }
 
 export interface ProxiedRequestInit extends RequestInit {
@@ -552,7 +532,7 @@ async function fetchViaCurl(url: URL, init: RequestInit, transport: CurlTranspor
 	for (let redirects = 0; ; redirects++) {
 		const response = await fetchViaCurlOnce(current, currentInit, transport);
 		const location = response.headers.get("location");
-		if (!location || ![301, 302, 303, 307, 308].includes(response.status)) {
+		if (!location || !API_REDIRECT_STATUSES.has(response.status)) {
 			if (redirects > 0) Object.defineProperty(response, "redirected", { value: true, configurable: true });
 			return response;
 		}
@@ -563,23 +543,16 @@ async function fetchViaCurl(url: URL, init: RequestInit, transport: CurlTranspor
 		const next = new URL(location, current);
 		if (next.protocol !== "http:" && next.protocol !== "https:") throw new Error(`Proxy redirect from ${current.origin} must use HTTP(S)`);
 
-		let headers = new Headers(currentInit.headers);
-		let nextInit: RequestInit;
+		const headers = next.origin === current.origin ? new Headers(currentInit.headers) : new Headers();
 		const method = currentInit.method?.toUpperCase() ?? "GET";
 		if (((response.status === 301 || response.status === 302) && method === "POST") || (response.status === 303 && method !== "GET" && method !== "HEAD")) {
-			for (const name of ["Content-Encoding", "Content-Language", "Content-Location", "Content-Type"]) headers.delete(name);
+			for (const name of API_REQUEST_BODY_HEADERS) headers.delete(name);
 			const { body: _body, ...withoutBody } = currentInit;
-			nextInit = { ...withoutBody, method: "GET", headers };
+			currentInit = { ...withoutBody, method: "GET", headers };
 		} else {
-			nextInit = { ...currentInit, headers };
-		}
-
-		if (next.origin !== current.origin) {
-			headers = new Headers();
-			nextInit = { ...nextInit, headers };
+			currentInit = { ...currentInit, headers };
 		}
 		current = next;
-		currentInit = nextInit;
 	}
 }
 
@@ -619,11 +592,7 @@ async function fetchViaCurlOnce(url: URL, init: RequestInit, { command, proxy, n
 	if (maxBytes !== undefined) args.push("--max-filesize", String(maxBytes));
 
 	// Header values (cookies, API keys) go through a file in the private dir, never argv, which other processes can read.
-	const headerLines: string[] = [];
-	for (const [name, value] of headers.entries()) {
-		if (value === "") continue;
-		headerLines.push(`${name}: ${value}`);
-	}
+	const headerLines = [...headers].filter(([, value]) => value !== "").map(([name, value]) => `${name}: ${value}`);
 
 	const body = init.body;
 	let requestBody: Buffer | undefined;
@@ -653,17 +622,12 @@ async function fetchViaCurlOnce(url: URL, init: RequestInit, { command, proxy, n
 		await writeFile(proxyConfigFile, `proxy = "${quotedProxy}"\n`, { mode: 0o600 });
 		if (headerLines.length > 0) await writeFile(requestHeaderFile, `${headerLines.join("\n")}\n`, { mode: 0o600 });
 		stdout = await new Promise<string>((resolve, reject) => {
-			if (signal?.aborted) {
-				reject(new DOMException("The operation was aborted.", "AbortError"));
-				return;
-			}
+			if (signal?.aborted) return reject(new DOMException("The operation was aborted.", "AbortError"));
 			const child = spawn(command[0], [...command.slice(1), ...args], { windowsHide: true });
 			let out = "";
 			let stderr = "";
 			const onAbort = () => { try { child.kill(); } catch {} };
-			if (signal) {
-				signal.addEventListener("abort", onAbort, { once: true });
-			}
+			signal?.addEventListener("abort", onAbort, { once: true });
 			child.stdout?.on("data", (chunk: Buffer) => { out += chunk.toString("utf-8"); });
 			child.stderr?.on("data", (chunk: Buffer) => { if (stderr.length < 4096) stderr += chunk.toString("utf-8"); });
 			child.once("error", (err: NodeJS.ErrnoException) => {
