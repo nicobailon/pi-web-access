@@ -3,7 +3,7 @@ import type { Api, Message, Model, Usage } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { existsSync, readFileSync } from "node:fs";
 import { findModelWithProviderRouting, isModelInScope } from "./summary-model-scope.ts";
-import { resolveThinkingLevel } from "./summary-review.ts";
+import { completeWithRequiredThinking, resolveThinkingLevel } from "./summary-review.ts";
 import { getWebSearchConfigPath } from "./utils.ts";
 import { awaitWithAbort } from "./abortable.ts";
 
@@ -164,7 +164,7 @@ export async function answerFromPage(
 	const reasoning = thinkingLevel && thinkingLevel !== "off" ? thinkingLevel : undefined;
 	const options = { sessionId, cacheRetention: "none" as const, signal, maxTokens: OUTPUT_TOKENS };
 	const response = usesRegistryStreamSimple
-		? await registry.streamSimple(model, context, { ...options, ...(reasoning ? { reasoning } : {}) }).result()
+		? await completeWithRequiredThinking(registry, model, context, { ...options, ...(reasoning ? { reasoning } : {}) })
 		: usesRegistryComplete
 			? await completeFn!(model, context, { ...options, ...(reasoning ? { reasoning, reasoningEffort: reasoning } : {}) })
 			: reasoning

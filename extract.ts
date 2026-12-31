@@ -85,6 +85,54 @@ type FetchRouting = { providers: string[]; allowRemoteHostedProviders: boolean; 
 const DEFAULT_FETCH_PROVIDER_ORDER: FetchProvider[] = ["http", "firecrawl", "crawl4ai", "jina", "tinyfish", "querit", "kagi", "ollama", "parallel", "brightdata", "gemini"];
 const REMOTE_HOSTED_FETCH_PROVIDERS = new Set<string>(["jina", "tinyfish", "querit", "kagi", "ollama", "parallel", "parallel-mcp", "brightdata", "gemini", "deepseek", "exa", "tabstack"]);
 
+const HEAD_ELEMENTS = new Set(["base", "link", "meta", "noscript", "script", "style", "template", "title"]);
+
+/**
+ * Parses a page and adds the html, head and body elements it leaves out. Their
+ * tags are optional in HTML, and browsers add them, but linkedom does not: the
+ * content stays outside `document.body`, where Readability cannot find it.
+ */
+async function parsePage(text: string): Promise<Document> {
+	const { parseHTML } = await import("linkedom");
+	const document = parseHTML(text).document as unknown as Document;
+	const topLevel = [...document.childNodes];
+	// Look the elements up by hand: reading document.head or document.body creates them in the wrong place.
+	const findElement = (nodes: Iterable<ChildNode>, name: string) =>
+		[...nodes].find((node) => (node as Element).localName === name) as Element | undefined;
+	const written = findElement(topLevel, "html");
+	if (written && findElement(written.childNodes, "frameset")) return document;
+	if (written && findElement(written.childNodes, "head") && findElement(written.childNodes, "body")) return document;
+
+	const html = document.createElement("html");
+	const head = document.createElement("head");
+	const body = document.createElement("body");
+	const copyAttributes = (from: Element, to: Element) => {
+		for (const { name, value } of [...from.attributes]) to.setAttribute(name, value);
+	};
+	let inBody = false;
+	const place = (nodes: Iterable<ChildNode>) => {
+		for (const node of [...nodes]) {
+			const name = (node as Element).localName;
+			if (node.nodeType === 10) continue; // The doctype stays where it is.
+			if (name === "html" || name === "head" || name === "body") {
+				copyAttributes(node as Element, name === "html" ? html : name === "head" ? head : body);
+				if (name === "body") inBody = true;
+				place(node.childNodes);
+				node.remove();
+				continue;
+			}
+			// The first thing that cannot be in a head starts the body.
+			const isElement = node.nodeType === 1;
+			if (isElement ? !HEAD_ELEMENTS.has(name) : node.nodeType === 3 && node.textContent?.trim()) inBody = true;
+			(inBody ? body : head).append(node);
+		}
+	};
+	place(topLevel);
+	html.append(head, body);
+	document.append(html);
+	return document;
+}
+
 function isDefuddleConsoleError(args: Parameters<typeof console.error>): boolean {
 	const prefix = args[0];
 	return prefix === "Defuddle" || (typeof prefix === "string" && /^Defuddle(?:\s|:)/.test(prefix));
@@ -92,8 +140,7 @@ function isDefuddleConsoleError(args: Parameters<typeof console.error>): boolean
 
 async function extractWithDefuddle(text: string, url: string): Promise<{ title: string; content: string } | null> {
 	const { Defuddle } = await import("defuddle/node");
-	const { parseHTML } = await import("linkedom");
-	const { document } = parseHTML(text);
+	const document = await parsePage(text);
 	Object.defineProperty(document, "location", {
 		value: new URL(url),
 		configurable: true,
@@ -115,7 +162,7 @@ async function extractWithDefuddle(text: string, url: string): Promise<{ title: 
 		// With useAsync:false, Defuddle parses synchronously before returning its promise.
 		// Keep the console interception limited to that call so unrelated Pi output is
 		// never routed through this fallback's handler.
-		resultPromise = Defuddle(document as unknown as Document, url, { markdown: true, useAsync: false });
+		resultPromise = Defuddle(document, url, { markdown: true, useAsync: false });
 	} finally {
 		console.error = originalConsoleError;
 	}
@@ -1648,16 +1695,15 @@ async function extractViaHttp(
 			};
 		}
 
-		const { parseHTML } = await import("linkedom");
-		const { document } = parseHTML(text);
+		const document = await parsePage(text);
 		const documentTitle = document.title?.trim() ?? "";
 		const declaredLinks = discoverDeclaredWebLinks(
-			document as unknown as Document,
+			document,
 			response.headers.get("link"),
 			response.url || url,
 		);
 		const { Readability } = await import("@mozilla/readability");
-		const reader = new Readability(document as unknown as Document);
+		const reader = new Readability(document);
 		const article = reader.parse();
 
 		if (!article) {
@@ -1736,7 +1782,7 @@ async function extractViaHttp(
 				// from a fresh parse. A static page whose whole body is under the floor
 				// is complete once something was extracted from it; any executable
 				// script means the text may be a placeholder for client rendering.
-				const { document: original } = parseHTML(text);
+				const original = await parsePage(text);
 				const hasExecutableScript = [...original.querySelectorAll("script")]
 					.some((script) => isExecutableScriptType(script.getAttribute("type")));
 				const visibleChars = visibleTextLength(original);
@@ -1761,7 +1807,7 @@ async function extractViaHttp(
 		// >= 1.9x) and ordinary articles and docs (coverage >= 0.55, gain <= 1.2x).
 		// Readability's result already stands, so a Defuddle failure keeps it.
 		const extractedText = markdownTextLength(markdown);
-		if (extractedText < visibleTextLength(parseHTML(text).document) * 0.5) {
+		if (extractedText < visibleTextLength(await parsePage(text)) * 0.5) {
 			controller.signal.throwIfAborted();
 			const defuddleResult = await extractWithDefuddle(text, response.url || url).catch(() => null);
 			controller.signal.throwIfAborted();
