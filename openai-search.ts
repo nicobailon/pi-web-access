@@ -13,7 +13,8 @@ const CONFIG_PATH = getWebSearchConfigPath();
 const SEARCH_TIMEOUT_MS = 60_000;
 
 // The selected model runs the server-side web_search call and writes the cited summary.
-// Prefer the newest general-purpose Luna before suffixed variants such as -healthcare.
+// Prefer the newest general-purpose Luna before suffixed variants such as -healthcare;
+// gateways such as OpenRouter list it as openai/gpt-6-luna next to openai/gpt-6-luna:batch.
 // Then try the newest bare mainline id, then any other versioned GPT id
 // (gateway providers such as opencode-go list only suffixed GPT
 // ids next to non-OpenAI models; unversioned ids such as gpt-oss-* are skipped); price
@@ -21,7 +22,7 @@ const SEARCH_TIMEOUT_MS = 60_000;
 // e.g. gpt-5.10 ahead of gpt-5.9.
 const EXCLUDED_MODEL_SEGMENTS = new Set(["pro", "ultra"]);
 const MODEL_PREFERENCE = [
-	(id: string) => /^gpt-\d+(\.\d+)?-luna$/.test(id),
+	(id: string) => /(?:^|\/)gpt-\d+(?:\.\d+)?-luna$/.test(id),
 	(id: string) => id.includes("luna"),
 	(id: string) => /^gpt-\d+(\.\d+)?$/.test(id),
 	(id: string) => /^gpt-\d/.test(id),

@@ -1525,7 +1525,11 @@ test("OpenAI search prefers the newest general-purpose Luna and falls back to va
 		const preferred = capturedBody.model;
 		ctx.modelRegistry.getAll = () => models.filter(({ id }) => !id.endsWith("-luna"));
 		await searchWithOpenAI("luna docs", { numResults: 1 }, ctx);
-		console.log(JSON.stringify({ preferred, fallback: capturedBody.model }));
+		const fallback = capturedBody.model;
+		ctx.modelRegistry.getAll = () => ["openai/gpt-6-luna", "openai/gpt-6-luna:batch", "openai/gpt-6-luna-fast"]
+			.map((id) => ({ provider: "openai-codex", id }));
+		await searchWithOpenAI("luna docs", { numResults: 1 }, ctx);
+		console.log(JSON.stringify({ preferred, fallback, prefixed: capturedBody.model }));
 	`, {
 		HOME: home,
 		USERPROFILE: home,
@@ -1536,6 +1540,7 @@ test("OpenAI search prefers the newest general-purpose Luna and falls back to va
 	assert.deepEqual(JSON.parse(child.stdout.trim()), {
 		preferred: "gpt-6-luna",
 		fallback: "gpt-6-luna-healthcare",
+		prefixed: "openai/gpt-6-luna",
 	});
 });
 
