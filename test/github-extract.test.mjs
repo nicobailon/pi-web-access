@@ -316,6 +316,106 @@ test("releaseClonesUnusedSince removes only clones no fetch returned since then"
 	assert.deepEqual(JSON.parse(child.stdout), { oldExists: false, reusedExists: true });
 });
 
+/** Runs `source` in a child process. Its first clone, once cancelled, exits only after `release()`; later ones finish at once. */
+async function runWithSlowFirstClone(source) {
+	const root = await mkdtemp(join(tmpdir(), "pi-web-access-github-shared-"));
+	const agentDir = join(root, "agent-dir");
+	const binDir = join(root, "bin");
+	await mkdir(agentDir, { recursive: true });
+	await mkdir(binDir, { recursive: true });
+	await writeFile(join(agentDir, "web-search.json"), JSON.stringify({ githubClone: { clonePath: join(root, "repos") } }), "utf8");
+	await writeFakeExecutable(binDir, "gh", `
+		const { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } = require("node:fs");
+		const { join } = require("node:path");
+		const args = process.argv.slice(2);
+		if (args[0] === "--version") process.exit(0);
+		if (args[0] !== "repo") process.exit(1);
+		const root = ${JSON.stringify(root)};
+		let cancelled = false;
+		process.on("SIGTERM", () => { cancelled = true; writeFileSync(join(root, "stopping"), ""); });
+		appendFileSync(join(root, "clones"), "x");
+		const first = readFileSync(join(root, "clones"), "utf8").length === 1;
+		const finish = () => {
+			if (cancelled) process.exit(1);
+			mkdirSync(args[3], { recursive: true });
+			writeFileSync(join(args[3], "README.md"), "fixture");
+			process.exit(0);
+		};
+		if (!first) finish();
+		setInterval(() => { if (existsSync(join(root, "release"))) finish(); }, 10);
+	`);
+	const child = spawnSync(process.execPath, ["--input-type=module"], {
+		input: `
+			const { existsSync, readFileSync, writeFileSync } = await import("node:fs");
+			const { clearCloneCache, extractGitHub } = await import(${JSON.stringify(extractModuleUrl)});
+			const root = ${JSON.stringify(root)};
+			const fetchRepo = async (signal) => (await extractGitHub("https://github.com/owner/repo", signal, true))?.content.match(/^Repository cloned to: (.+)$/m)?.[1] ?? null;
+			const cloneCount = () => existsSync(root + "/clones") ? readFileSync(root + "/clones", "utf8").length : 0;
+			const cloneStarted = async () => { while (cloneCount() === 0) await new Promise((resolve) => setTimeout(resolve, 10)); };
+			const cloneStopping = async () => { while (!existsSync(root + "/stopping")) await new Promise((resolve) => setTimeout(resolve, 10)); };
+			const release = () => writeFileSync(root + "/release", "");
+			${source}
+			clearCloneCache();
+		`,
+		encoding: "utf8",
+		timeout: 15_000,
+		env: { ...process.env, PATH: `${binDir}${delimiter}${process.env.PATH || ""}`, PI_CODING_AGENT_DIR: agentDir },
+	});
+	// Lets the fake clone exit even when the child failed or timed out.
+	await writeFile(join(root, "release"), "");
+	assert.equal(child.status, 0, child.stderr);
+	return JSON.parse(child.stdout);
+}
+
+test("cancelling the fetch that started a clone leaves it to the other fetch waiting for it", { skip: process.platform === "win32" }, async () => {
+	const result = await runWithSlowFirstClone(`
+		const starter = new AbortController();
+		const started = fetchRepo(starter.signal);
+		await cloneStarted();
+		const other = fetchRepo(new AbortController().signal);
+		starter.abort();
+		const cancelled = await started;
+		// Time for a wrongly sent stop signal to reach the clone before it finishes.
+		await new Promise((resolve) => setTimeout(resolve, 200));
+		release();
+		const path = await other;
+		console.log(JSON.stringify({ cancelled, cloned: path !== null && existsSync(path), clones: cloneCount() }));
+	`);
+	assert.deepEqual(result, { cancelled: null, cloned: true, clones: 1 });
+});
+
+test("a fetch made while a cancelled clone is still stopping gets its own clone", { skip: process.platform === "win32" }, async () => {
+	const result = await runWithSlowFirstClone(`
+		const controller = new AbortController();
+		const cancelled = fetchRepo(controller.signal);
+		await cloneStarted();
+		controller.abort();
+		const next = fetchRepo();
+		await cloneStopping();
+		release();
+		await cancelled;
+		const path = await next;
+		console.log(JSON.stringify({ cloned: path !== null && existsSync(path), clones: cloneCount() }));
+	`);
+	assert.deepEqual(result, { cloned: true, clones: 2 });
+});
+
+test("an ended session's cancelled clone leaves the next session's clone of the same repository cached", { skip: process.platform === "win32" }, async () => {
+	const result = await runWithSlowFirstClone(`
+		const controller = new AbortController();
+		const old = fetchRepo(controller.signal);
+		await cloneStarted();
+		controller.abort();
+		clearCloneCache();
+		const path = await fetchRepo();
+		release();
+		await old;
+		const again = await fetchRepo();
+		console.log(JSON.stringify({ samePath: path !== null && again === path, clones: cloneCount() }));
+	`);
+	assert.deepEqual(result, { samePath: true, clones: 2 });
+});
+
 test("clone cleanup unlinks a direct-child symlink without deleting its target", { skip: process.platform === "win32" }, async () => {
 	const root = await mkdtemp(join(tmpdir(), "pi-web-access-github-symlink-"));
 	const agentDir = join(root, "agent-dir");
