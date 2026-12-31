@@ -364,6 +364,31 @@ test("a reloaded curator page gets the searches the user added", async () => {
 	}
 });
 
+test("an added search that finishes after the page reloaded reaches the new page", async () => {
+	const { startCuratorServer } = await loadServer();
+	const callbacks = baseCallbacks(() => {});
+	let finishSearch;
+	callbacks.onAddSearch = () => new Promise((resolve) => { finishSearch = resolve; });
+	const handle = await startCuratorServer(baseOptions(20), callbacks);
+
+	try {
+		handle.searchesDone();
+		const search = fetch(new URL("/search", handle.url), {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ token: "test-token", query: "added" }),
+		});
+		const newPage = await fetch(new URL("/events?session=test-token", handle.url));
+		while (!finishSearch) await new Promise((resolve) => setTimeout(resolve, 10));
+		finishSearch([{ answer: "late answer", results: [], provider: "exa" }]);
+		await search;
+		const events = await readEventStreamUntil(newPage, "late answer", "late added search");
+		assert.match(events, /event: done[\s\S]*event: result\n.*late answer/);
+	} finally {
+		handle.close();
+	}
+});
+
 test("curator state replay keeps all-provider entries that share one slot", async () => {
 	const { startCuratorServer } = await loadServer();
 	const handle = await startCuratorServer(baseOptions(20), baseCallbacks(() => {}));

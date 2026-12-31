@@ -329,9 +329,10 @@ export function startCuratorServer(
 		if (sseResponse === res) sseResponse = null;
 	}
 
-	/** Keep a result so a page that reloads or reconnects gets it again. */
-	function retainStreamedEvent(event: CuratorStoredEvent): void {
+	/** Send a result to the open page, and keep it for a page that reloads or reconnects. */
+	function publishEvent(event: CuratorStoredEvent): void {
 		streamedEventsByResultIndex.set(event.data.queryIndex, event);
+		sendSSE(event.event, event.data);
 	}
 
 	function getStreamedEvents(): CuratorStoredEvent[] {
@@ -498,7 +499,7 @@ export function startCuratorServer(
 					}));
 					callbacks.onAddSearchResults(entries);
 					for (const entry of entries) {
-						retainStreamedEvent(entry.error ? { event: "search-error", data: { ...entry, error: entry.error } } : { event: "result", data: entry });
+						publishEvent(entry.error ? { event: "search-error", data: { ...entry, error: entry.error } } : { event: "result", data: entry });
 					}
 					sendJson(res, 200, { ok: true, ...entries[0], entries });
 				} catch (err) {
@@ -512,7 +513,7 @@ export function startCuratorServer(
 						provider: typeof provider === "string" && provider.length > 0 ? provider : defaultProvider,
 					};
 					callbacks.onAddSearchResults([entry]);
-					retainStreamedEvent({ event: "search-error", data: { ...entry, error: message } });
+					publishEvent({ event: "search-error", data: { ...entry, error: message } });
 					sendJson(res, 200, { ok: true, ...entry, entries: [entry] });
 				}
 				return;
@@ -739,15 +740,13 @@ export function startCuratorServer(
 					if (completed) return;
 					nextQueryIndex = Math.max(nextQueryIndex, queryIndex + 1);
 					const eventData: CuratorResultEventData = { ...data, queryIndex, query: data.query ?? queries[queryIndex] ?? "" };
-					retainStreamedEvent({ event: "result", data: eventData });
-					sendSSE("result", eventData);
+					publishEvent({ event: "result", data: eventData });
 				},
 				pushError: (queryIndex, error, provider, meta) => {
 					if (completed) return;
 					nextQueryIndex = Math.max(nextQueryIndex, queryIndex + 1);
 					const eventData: CuratorSearchErrorEventData = { queryIndex, query: meta?.query ?? queries[queryIndex] ?? "", error, provider, slotIndex: meta?.slotIndex };
-					retainStreamedEvent({ event: "search-error", data: eventData });
-					sendSSE("search-error", eventData);
+					publishEvent({ event: "search-error", data: eventData });
 				},
 				searchesDone: () => {
 					if (completed) return;

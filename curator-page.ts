@@ -2302,7 +2302,7 @@ const SCRIPT = `(function() {
 
     var queryIndex = typeof data.queryIndex === "number" ? data.queryIndex : null;
     if (queryIndex !== null) {
-      // A replayed event can show this result before the reply to the page's own search does.
+      // The live event for an added search can show its result before the reply to the search does.
       var replayed = resultCardsEl.querySelector('.result-card[data-qi="' + queryIndex + '"]');
       if (replayed && replayed !== card) {
         replayed.remove();
