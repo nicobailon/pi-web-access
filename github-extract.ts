@@ -50,6 +50,9 @@ interface CachedClone {
 	/** When a fetch last returned this clone's path. */
 	lastUsedAt: number;
 	settled: boolean;
+	/** Fetches waiting for this clone. Git is stopped once every one of them was cancelled. */
+	waiting: number;
+	controller: AbortController;
 }
 
 interface CloneDestination {
@@ -888,6 +891,31 @@ function generateContent(localPath: string, info: GitHubUrlInfo): string {
 	return lines.join("\n");
 }
 
+/** Wait for a clone that other fetches may share. Cancelling this fetch stops git only if no other still waits for it. */
+async function waitForClone(entry: CachedClone, signal?: AbortSignal): Promise<string | null> {
+	entry.waiting++;
+	if (!signal) return entry.clonePromise;
+	let onAbort = () => {};
+	const left = new Promise<null>((resolve) => {
+		onAbort = () => {
+			entry.waiting--;
+			if (entry.waiting === 0) entry.controller.abort();
+			else resolve(null);
+		};
+		signal.addEventListener("abort", onAbort, { once: true });
+	});
+	try {
+		return await Promise.race([entry.clonePromise, left]);
+	} finally {
+		signal.removeEventListener("abort", onAbort);
+	}
+}
+
+/** True while git is being stopped because every fetch was cancelled; it deletes its folder when it exits. */
+function isStopping(entry: CachedClone): boolean {
+	return entry.controller.signal.aborted && !entry.settled;
+}
+
 async function awaitCachedClone(
 	cached: CachedClone,
 	url: string,
@@ -897,7 +925,7 @@ async function awaitCachedClone(
 	signal?: AbortSignal,
 ): Promise<ExtractedContent | null> {
 	if (signal?.aborted) return null;
-	const result = await cached.clonePromise;
+	const result = await waitForClone(cached, signal);
 	if (signal?.aborted) return null;
 	if (result) {
 		const content = generateContent(result, info);
@@ -924,7 +952,7 @@ export async function extractGitHub(
 	const key = cacheKey(owner, repo, info.ref);
 
 	const cached = cloneCache.get(key);
-	if (cached) {
+	if (cached && !isStopping(cached)) {
 		cached.lastUsedAt = Date.now();
 		return awaitCachedClone(cached, url, owner, repo, info, signal);
 	}
@@ -965,13 +993,17 @@ export async function extractGitHub(
 		}
 	}
 
+	// Re-check: another concurrent caller may have started a clone while we awaited the size check.
+	// Nothing may be awaited between the last check and cloneCache.set, or two callers could both start one.
+	let cachedAfterSizeCheck = cloneCache.get(key);
+	while (cachedAfterSizeCheck && isStopping(cachedAfterSizeCheck)) {
+		await cachedAfterSizeCheck.clonePromise;
+		cachedAfterSizeCheck = cloneCache.get(key);
+	}
 	if (signal?.aborted) {
 		activityMonitor.logComplete(activityId, 0);
 		return null;
 	}
-
-	// Re-check: another concurrent caller may have started a clone while we awaited the size check
-	const cachedAfterSizeCheck = cloneCache.get(key);
 	if (cachedAfterSizeCheck) {
 		cachedAfterSizeCheck.lastUsedAt = Date.now();
 		const cachedResult = await awaitCachedClone(cachedAfterSizeCheck, url, owner, repo, info, signal);
@@ -992,25 +1024,29 @@ export async function extractGitHub(
 		else activityMonitor.logError(activityId, "invalid clone destination");
 		return apiFallback;
 	}
-	const clonePromise = cloneRepo(owner, repo, info.ref, config, destination, signal);
-	const entry: CachedClone = { destination, clonePromise, lastUsedAt: Date.now(), settled: false };
+	const controller = new AbortController();
+	const entry: CachedClone = {
+		destination,
+		clonePromise: cloneRepo(owner, repo, info.ref, config, destination, controller.signal).then((path) => {
+			entry.settled = true;
+			// After a session change the key may already hold the new session's clone.
+			if (!path && cloneCache.get(key) === entry) cloneCache.delete(key);
+			return path;
+		}),
+		lastUsedAt: Date.now(),
+		settled: false,
+		waiting: 0,
+		controller,
+	};
 	cloneCache.set(key, entry);
-	void clonePromise.finally(() => { entry.settled = true; });
 
-	const result = await clonePromise;
+	const result = await waitForClone(entry, signal);
 	if (signal?.aborted) {
-		if (!result) cloneCache.delete(key);
 		activityMonitor.logComplete(activityId, 0);
 		return null;
 	}
 
 	if (!result) {
-		cloneCache.delete(key);
-		if (signal?.aborted) {
-			activityMonitor.logComplete(activityId, 0);
-			return null;
-		}
-
 		const apiFallback = await fetchViaApi(url, owner, repo, info);
 		if (apiFallback) {
 			activityMonitor.logComplete(activityId, 200);
