@@ -100,6 +100,7 @@ export interface WebSearchConfig {
 	webSearch?: {
 		enabled?: boolean;
 		allowedProviders?: unknown;
+		awaitContent?: unknown;
 	};
 	tools?: Partial<Record<keyof ToolNames, { enabled?: boolean }>>;
 	toolActivation?: unknown;
@@ -859,7 +860,11 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 		const buildGuidance = (forTruncation: boolean): string => {
 			let value = "";
 			if (hasInlineReady && opts.inlineContent && fetchId) {
-				value += `\n---\nFull content for ${opts.inlineContent.length} sources is ready as responseId "${fetchId}". `;
+				const unread = opts.inlineContent.filter(content => content.error).map(content => content.url);
+				value += unread.length === 0
+					? `\n---\nFull content for ${opts.inlineContent.length} sources is ready as responseId "${fetchId}". `
+					// The truncation guidance has to fit the output limit itself, so only the full text lists the URLs.
+					: `\n---\nPage content was read for ${opts.inlineContent.length - unread.length} of ${opts.inlineContent.length} sources and stored as responseId "${fetchId}". ${forTruncation ? "" : `Not read: ${unread.join(", ")}. `}`;
 				value += getSearchContentEnabled
 					? `Use ${toolNames.getSearchContent}({ responseId: "${fetchId}", urlIndex: 0, offset: 0, limit: ${maxInlineContentChars} }) to retrieve the first bounded page.`
 					: forTruncation ? `Enable ${toolNames.getSearchContent} to retrieve the full stored content.` : "";

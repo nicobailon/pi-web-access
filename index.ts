@@ -766,6 +766,10 @@ export default function (pi: ExtensionAPI) {
 	if (toolActivation === "none" && toolExposure !== "deferred") {
 		throw new Error(`toolActivation "none" in ${WEB_SEARCH_CONFIG_PATH} requires toolExposure "deferred"`);
 	}
+	const awaitSearchContent = initConfig.webSearch?.awaitContent ?? false;
+	if (typeof awaitSearchContent !== "boolean") {
+		throw new Error(`webSearch.awaitContent in ${WEB_SEARCH_CONFIG_PATH} must be a boolean`);
+	}
 	const allowedSearchProviders = initConfig.webSearch?.allowedProviders === undefined ? RESOLVED_SEARCH_PROVIDERS : getAllowedSearchProviders();
 	const modelProviders = retrievalOnly.enabled ? [] : allowedSearchProviders.filter(provider => provider === "openai" || provider === "xai" || provider === "mistral" || provider === "gemini");
 	// Depends on config only, never on credentials, so definitions stay byte-stable across environments.
@@ -1757,7 +1761,9 @@ export default function (pi: ExtensionAPI) {
 					return { approvedSummary: generated.summary, summaryMeta: generated.meta };
 				};
 			}
-			return core.webSearch(params, signal, { extensionContext: ctx, onUpdate, summarize, awaitContent: nested, browserCookieConsent: browserCookieConsent(ctx) });
+			// webSearch.awaitContent covers plain searches only; auto-summary keeps fetching in the background.
+			const awaitContent = nested || (awaitSearchContent && workflow === "none");
+			return core.webSearch(params, signal, { extensionContext: ctx, onUpdate, summarize, awaitContent, browserCookieConsent: browserCookieConsent(ctx) });
 			}));
 		},
 
