@@ -1,6 +1,6 @@
 import type { complete } from "@earendil-works/pi-ai/compat";
 import type { Api, Model, ProviderHeaders } from "@earendil-works/pi-ai";
-import { resolveThinkingLevel, type SummaryGenerationContext } from "./summary-review.ts";
+import { completeWithRequiredThinking, resolveThinkingLevel, type SummaryGenerationContext } from "./summary-review.ts";
 import { awaitWithAbort } from "./abortable.ts";
 import { findModelWithProviderRouting, isModelInScope, resolveHelperModelSelector, type SummaryThinkingLevel } from "./summary-model-scope.ts";
 import { getRetrievalOnlyPolicy, retrievalOnlyError } from "./retrieval-only.ts";
@@ -64,7 +64,7 @@ export async function rewriteSearchQuery(
 		}],
 	};
 	const response = usesRegistryStreamSimple
-		? await registry.streamSimple(model, context, { signal, ...(reasoning ? { reasoning } : {}) }).result()
+		? await completeWithRequiredThinking(registry, model, context, { signal, ...(reasoning ? { reasoning } : {}) }, thinkingLevel)
 		: usesRegistryComplete
 			? await registry.complete!(model, context, {
 				signal,
