@@ -107,5 +107,5 @@ test("web_search bounds batch concurrency and preserves query order", async () =
 	assert.deepEqual(curated.started, raw.started);
 	assert.notDeepEqual(curated.completed, curated.started);
 	assert.deepEqual(curated.queries, raw.started);
-	assert.match(queriesDescription, /up to 3 run at once/);
+	assert.match(queriesDescription, /^Up to 3 run at once/);
 });

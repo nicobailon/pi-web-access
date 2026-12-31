@@ -3,13 +3,23 @@ import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 
 const extractUrl = new URL("../extract.ts", import.meta.url).href;
-for (const scenario of ["import-timer", "import-elapsed", "html-processing", "image-processing", "caller-abort"]) {
-	test(`direct extraction rejects late success: ${scenario}`, () => {
+// The deadline covers the request and the body read; work after the body is in keeps its result.
+const expected = {
+	"body-timer": "deadline",
+	"body-elapsed": "deadline",
+	"import-timer": "content",
+	"import-elapsed": "content",
+	"html-processing": "content",
+	"image-processing": "content",
+	"caller-abort": "Aborted",
+};
+for (const [scenario, outcome] of Object.entries(expected)) {
+	test(`direct extraction deadline: ${scenario} -> ${outcome}`, () => {
 		const loader = `
 			export async function resolve(s, c, next) {
 				if (s === "linkedom") {
 					const real = await next(s, c);
-					const source = 'export * from ' + JSON.stringify(real.url) + '; globalThis.importStarted(); await globalThis.importGate;';
+					const source = 'export * from ' + JSON.stringify(real.url) + '; globalThis.paused(); await globalThis.gate;';
 					return { url: "data:text/javascript," + encodeURIComponent(source), shortCircuit: true };
 				}
 				if (s === "turndown") {
@@ -37,12 +47,22 @@ for (const scenario of ["import-timer", "import-elapsed", "html-processing", "im
 				process.env.PI_CODING_AGENT_DIR = root;
 				await writeFile(join(root, "web-search.json"), JSON.stringify({ fetch: { timeout: 0.1 }, fetchRouting: { providers: ["http"] } }));
 				const scenario = ${JSON.stringify(scenario)};
+				const outcome = ${JSON.stringify(outcome)};
 				const image = scenario === "image-processing" || scenario === "caller-abort";
-				globalThis.fetch = async () => new Response(image ? "image" : '<html><head><title>Article</title></head><body><article><h1>Article</h1><p>' + 'A useful article with enough readable text for successful extraction. '.repeat(30) + '</p></article></body></html>', { headers: { "content-type": image ? "image/png" : "text/html" } });
+				const page = '<html><head><title>Article</title></head><body><article><h1>Article</h1><p>' + 'A useful article with enough readable text for successful extraction. '.repeat(30) + '</p></article></body></html>';
+				let bodyController;
+				const body = !scenario.startsWith("body") ? page : new ReadableStream({
+					start(c) { bodyController = c; c.enqueue(new TextEncoder().encode(page.slice(0, 40))); },
+					async pull(c) { globalThis.paused(); await globalThis.gate; c.enqueue(new TextEncoder().encode(page.slice(40))); c.close(); },
+				});
+				globalThis.fetch = async (_url, { signal }) => {
+					signal.addEventListener("abort", () => bodyController?.error(signal.reason));
+					return new Response(image ? "image" : body, { headers: { "content-type": image ? "image/png" : "text/html" } });
+				};
 				const { extractContent } = await import(${JSON.stringify(extractUrl)});
-				const started = new Promise(resolve => { globalThis.importStarted = resolve; });
+				const started = new Promise(resolve => { globalThis.paused = resolve; });
 				let release;
-				globalThis.importGate = new Promise(resolve => { release = resolve; });
+				globalThis.gate = new Promise(resolve => { release = resolve; });
 				const controller = new AbortController();
 				globalThis.processing = () => {
 					if (scenario.endsWith("processing") || scenario === "caller-abort") mock.timers.setTime(101);
@@ -53,15 +73,22 @@ for (const scenario of ["import-timer", "import-elapsed", "html-processing", "im
 					const pending = extractContent("https://example.com/article", controller.signal, { lookup: async () => [{ address: "93.184.216.34", family: 4 }] });
 					if (!image) {
 						await started;
-						if (scenario === "import-timer") mock.timers.tick(100);
-						if (scenario === "import-elapsed") mock.timers.setTime(101);
-						release();
+						if (scenario.endsWith("-timer")) mock.timers.tick(100);
+						if (scenario.endsWith("-elapsed")) mock.timers.setTime(101);
+						// body-timer stays stalled: only the deadline aborting the request can end it.
+						if (scenario !== "body-timer") release();
 					}
 					const result = await pending;
-					if (scenario === "caller-abort") assert.equal(result.error, "Aborted");
-					else assert.ok(result.error?.startsWith("The operation was aborted."), JSON.stringify(result));
-					assert.equal(result.content, "");
-					assert.equal(result.thumbnail, undefined);
+					if (outcome === "content") {
+						assert.equal(result.error, null, JSON.stringify(result));
+						if (image) assert.equal(result.thumbnail?.mimeType, "image/png");
+						else assert.match(result.content, /A useful article/);
+					} else {
+						if (outcome === "Aborted") assert.equal(result.error, "Aborted");
+						else assert.ok(result.error?.startsWith("The operation was aborted."), JSON.stringify(result));
+						assert.equal(result.content, "");
+						assert.equal(result.thumbnail, undefined);
+					}
 				} finally {
 					mock.timers.reset();
 					await rm(root, { recursive: true, force: true });

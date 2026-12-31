@@ -92,6 +92,7 @@ import {
 	normalizeProviderInput,
 	normalizeQueryList,
 	noQueryResult,
+	noQueryText,
 	normalizeRecencyFilter,
 	parseConfigRoot,
 	registeredFetchToolNames,
@@ -764,6 +765,10 @@ export default function (pi: ExtensionAPI) {
 	}
 	if (toolActivation === "none" && toolExposure !== "deferred") {
 		throw new Error(`toolActivation "none" in ${WEB_SEARCH_CONFIG_PATH} requires toolExposure "deferred"`);
+	}
+	const awaitSearchContent = initConfig.webSearch?.awaitContent ?? false;
+	if (typeof awaitSearchContent !== "boolean") {
+		throw new Error(`webSearch.awaitContent in ${WEB_SEARCH_CONFIG_PATH} must be a boolean`);
 	}
 	const allowedSearchProviders = initConfig.webSearch?.allowedProviders === undefined ? RESOLVED_SEARCH_PROVIDERS : getAllowedSearchProviders();
 	const modelProviders = retrievalOnly.enabled ? [] : allowedSearchProviders.filter(provider => provider === "openai" || provider === "xai" || provider === "mistral" || provider === "gemini");
@@ -1439,14 +1444,25 @@ export default function (pi: ExtensionAPI) {
 	if (webSearchEnabled) pi.registerTool({
 		name: toolNames.webSearch,
 		label: "Web Search",
-		prepareArguments: (args) => parseStringifiedArrays(args, ["queries", "domainFilter"]) as never,
+		// Pi validates the arguments against the schema after this, and the schema requires
+		// `queries`: a call with the older `query` string becomes `queries` here, and a call with
+		// neither gets the no-query error, which shows the shape to send, instead of a schema error.
+		prepareArguments: (args) => {
+			const parsed = parseStringifiedArrays(args, ["queries", "domainFilter"]);
+			if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return parsed as never;
+			const { query, ...rest } = parsed as Record<string, unknown>;
+			const given = typeof rest.queries === "string" ? [rest.queries] : rest.queries;
+			if (Array.isArray(given) && normalizeQueryList(given).length > 0) return { ...rest, queries: given } as never;
+			const fromQuery = normalizeQueryList(expandQueryString(query));
+			if (fromQuery.length === 0) throw new Error(noQueryText(parsed));
+			return { ...rest, queries: fromQuery } as never;
+		},
 		description:
 			`Search the web for sources or answers.${getSearchContentEnabled ? ` Full results are stored for ${toolNames.getSearchContent} by responseId.` : ""} Prefer 2-4 varied queries.${retrievalOnlySuffix}`,
 		promptSnippet:
 			"Web research. Prefer {queries:[...]} with 2-4 varied angles; omit provider unless overriding the default.",
 		parameters: Type.Object({
-			queries: Type.Optional(Type.Array(Type.String(), { description: "Preferred; up to 3 run at once; vary the angle" })),
-			query: Type.Optional(Type.String()),
+			queries: Type.Array(Type.String(), { minItems: 1, description: "Up to 3 run at once; vary the angle" }),
 			objective: Type.Optional(Type.String({ description: "Goal; Exa API, Parallel" })),
 			numResults: Type.Optional(Type.Integer({ minimum: 1, maximum: 20, description: "Default 5" })),
 			includeContent: Type.Optional(Type.Boolean({ description: "Also fetch full page content" })),
@@ -1472,9 +1488,11 @@ export default function (pi: ExtensionAPI) {
 			// Nested calls neither open the curator unless asked nor fetch content in the background.
 			const nested = nestedSearchCallIds.delete(callId);
 			return markToolError(await runWithProxy(typeof params.proxy === "string" ? params.proxy : undefined, async () => {
+				// A caller of execute itself skips prepareArguments, so it may still pass `query`, which core.webSearch takes too.
+				const { query } = params as { query?: unknown };
 				const rawQueryList: unknown[] = Array.isArray(params.queries) && params.queries.length > 0
 					? params.queries
-					: (params.query !== undefined ? expandQueryString(params.query) : []);
+					: (query !== undefined ? expandQueryString(query) : []);
 				const queryList = normalizeQueryList(rawQueryList);
 				// A saved default only adds a summary on top of the search, so the policy drops it; an explicit request is refused.
 				const configWorkflow = retrievalOnly.enabled ? undefined : loadConfigForExtensionInit().workflow;
@@ -1743,7 +1761,9 @@ export default function (pi: ExtensionAPI) {
 					return { approvedSummary: generated.summary, summaryMeta: generated.meta };
 				};
 			}
-			return core.webSearch(params, signal, { extensionContext: ctx, onUpdate, summarize, awaitContent: nested, browserCookieConsent: browserCookieConsent(ctx) });
+			// webSearch.awaitContent covers plain searches only; auto-summary keeps fetching in the background.
+			const awaitContent = nested || (awaitSearchContent && workflow === "none");
+			return core.webSearch(params, signal, { extensionContext: ctx, onUpdate, summarize, awaitContent, browserCookieConsent: browserCookieConsent(ctx) });
 			}));
 		},
 
@@ -1852,6 +1872,12 @@ export default function (pi: ExtensionAPI) {
 				const progress = details?.progress ?? 0;
 				const bar = "\u2588".repeat(Math.floor(progress * 10)) + "\u2591".repeat(10 - Math.floor(progress * 10));
 				return new Text(theme.fg("accent", `[${bar}] ${details?.phase || "searching"}`), 0, 0);
+			}
+
+			// Pi builds the result itself, with empty details, when it refuses the call (a schema error, or
+			// prepareArguments throwing for a missing query) or execute throws.
+			if (Object.keys(details ?? {}).length === 0) {
+				return new Text(theme.fg("error", result.content.find((c) => c.type === "text")?.text ?? ""), 0, 0);
 			}
 
 			if (details?.error) {
@@ -2247,7 +2273,7 @@ export default function (pi: ExtensionAPI) {
 
 		renderCall(args, theme) {
 			const { responseId, query, queryIndex, url, urlIndex, offset, findText } = args as {
-				responseId: string;
+				responseId?: string;
 				query?: string;
 				queryIndex?: number;
 				url?: string;
@@ -2265,7 +2291,7 @@ export default function (pi: ExtensionAPI) {
 				const queries = Array.isArray(findText) ? findText : [findText];
 				target += `${target ? " · " : ""}find ${queries.length}`;
 			}
-			return new Text(theme.fg("toolTitle", theme.bold("get_content ")) + theme.fg("accent", target || responseId.slice(0, 8)), 0, 0);
+			return new Text(theme.fg("toolTitle", theme.bold("get_content ")) + theme.fg("accent", target || (typeof responseId === "string" ? responseId.slice(0, 8) : "")), 0, 0);
 		},
 
 		renderResult(result, { expanded }, theme) {
@@ -2282,6 +2308,11 @@ export default function (pi: ExtensionAPI) {
 				matchCount?: number;
 				returnedMatches?: number;
 			};
+
+			// Pi builds the result itself, with empty details, when it refuses the call (a schema error) or execute throws.
+			if (Object.keys(details ?? {}).length === 0) {
+				return new Text(theme.fg("error", result.content.find((c) => c.type === "text")?.text ?? ""), 0, 0);
+			}
 
 			if (details?.error) {
 				const extras: string[] = [];
