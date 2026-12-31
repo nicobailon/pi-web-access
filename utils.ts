@@ -385,7 +385,7 @@ function noProxyEntryMatches(url: URL, rawEntry: string): boolean {
 	if (entry === "*") return true;
 	// An IPv6 address without brackets has several colons and no port, so it is all host.
 	const [, entryHost = entry, port] = /^(\[.*\]|[^:]*)(?::(\d+))?$/.exec(entry) ?? [];
-	if (port && port !== (url.port || (url.protocol === "https:" ? "443" : "80"))) return false;
+	if (port && Number(port) !== Number(url.port || (url.protocol === "https:" ? 443 : 80))) return false;
 	const host = entryHost.replace(/^\[|\]$/g, "").replace(/\.$/, "").replace(/^\*\./, ".");
 	if (!host) return false;
 	const hostname = url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "");
