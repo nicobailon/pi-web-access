@@ -378,20 +378,23 @@ export function hasScopedProxyDecision(): boolean {
 	return proxyStorage.getStore() !== undefined;
 }
 
-function noProxyEntryMatches(hostname: string, entry: string): boolean {
-	if (!entry) return false;
+/** An entry is `*`, a host (which covers its subdomains), or `.host` / `*.host` for subdomains only.
+ * An entry with a port covers only that port. */
+function noProxyEntryMatches(url: URL, rawEntry: string): boolean {
+	const entry = rawEntry.trim().toLowerCase();
 	if (entry === "*") return true;
-	let host = entry;
-	if (host.startsWith("[")) {
-		const close = host.indexOf("]");
-		if (close > 0) host = host.slice(0, close + 1);
-	} else {
-		const colon = host.lastIndexOf(":");
-		if (colon > -1 && /^\d+$/.test(host.slice(colon + 1))) host = host.slice(0, colon);
-	}
-	host = host.toLowerCase().replace(/^\[|\]$/g, "");
+	// An IPv6 address without brackets has several colons and no port, so it is all host.
+	const [, entryHost = entry, port] = /^(\[.*\]|[^:]*)(?::(\d+))?$/.exec(entry) ?? [];
+	if (port && port !== (url.port || (url.protocol === "https:" ? "443" : "80"))) return false;
+	const host = entryHost.replace(/^\[|\]$/g, "").replace(/\.$/, "").replace(/^\*\./, ".");
 	if (!host) return false;
+	const hostname = url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "");
 	return hostname === host || hostname.endsWith(host.startsWith(".") ? host : `.${host}`);
+}
+
+export function isNoProxyUrl(url: URL): boolean {
+	const noProxy = process.env.NO_PROXY || process.env.no_proxy || "";
+	return noProxy.split(",").some((entry) => noProxyEntryMatches(url, entry));
 }
 
 /** True when a URL must NOT be sent through the active proxy. */
@@ -400,9 +403,8 @@ export function isProxyBypassedUrl(url: URL): boolean {
 	if (hostname === "localhost" || hostname.endsWith(".localhost") || hostname === "127.0.0.1" || hostname === "::1") return true;
 	// GCE metadata server (and any GCE_METADATA_HOST override) must be reached directly, never via proxy.
 	const gceHost = process.env.GCE_METADATA_HOST?.trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "");
-	if (hostname === "metadata.google.internal" || hostname === "169.254.169.254" || (gceHost && noProxyEntryMatches(hostname, gceHost))) return true;
-	const noProxy = process.env.NO_PROXY || process.env.no_proxy;
-	return Boolean(noProxy?.split(",").some((entry) => noProxyEntryMatches(hostname, entry.trim())));
+	if (hostname === "metadata.google.internal" || hostname === "169.254.169.254" || (gceHost && noProxyEntryMatches(url, gceHost))) return true;
+	return isNoProxyUrl(url);
 }
 
 export interface ProxiedRequestInit extends RequestInit {

@@ -896,6 +896,37 @@ test("GCE metadata server hosts always bypass proxy transport", (t) => {
 	assert.equal(isProxyBypassedUrl(new URL("https://example.com/page")), false);
 });
 
+test("a NO_PROXY entry bypasses the proxy only for the hosts and port it names", (t) => {
+	const previous = { NO_PROXY: process.env.NO_PROXY, no_proxy: process.env.no_proxy };
+	t.after(() => {
+		for (const [key, value] of Object.entries(previous)) {
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+		}
+	});
+	delete process.env.no_proxy;
+
+	for (const [entry, url, bypassed] of [
+		["site.test:8080", "http://site.test:8080/", true],
+		["site.test:8080", "https://site.test/", false],
+		["site.test:443", "https://site.test/", true],
+		["site.test:443", "http://site.test/", false],
+		["site.test", "http://api.site.test:9000/", true],
+		["site.test", "https://othersite.test/", false],
+		["[2606:4700::1111]:8080", "http://[2606:4700::1111]:8080/", true],
+		["[2606:4700::1111]:8080", "https://[2606:4700::1111]/", false],
+		["2606:4700::1111", "https://[2606:4700::1111]/", true],
+		["*.site.test:443", "https://api.site.test/", true],
+		["*.site.test", "https://site.test/", false],
+		["other.test, .site.test", "https://api.site.test/", true],
+		["*", "https://site.test/", true],
+		[" , ", "https://site.test/", false],
+	]) {
+		process.env.NO_PROXY = entry;
+		assert.equal(isProxyBypassedUrl(new URL(url)), bypassed, `NO_PROXY=${entry} for ${url}`);
+	}
+});
+
 test("real curl reads an env proxy with quotes, backslashes and line breaks as one proxy value", {
 	skip: spawnSync("curl", ["--version"], { stdio: "ignore" }).status === 0 ? false : "requires curl on PATH",
 }, async (t) => {
