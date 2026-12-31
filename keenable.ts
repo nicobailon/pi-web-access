@@ -5,7 +5,7 @@ import type { SearchOptions, SearchResponse } from "./perplexity.ts";
 import { formatSearchResultsAsAnswer } from "./search-answer-formatting.ts";
 import { normalizeSearchResultCount } from "./search-result-count-normalization.ts";
 import { redactCredential, resolveCredential } from "./credential-source.ts";
-import { fetchWithCredentialRedirects, getWebSearchConfigPath, recencyCutoff, resolveProviderApiUrl } from "./utils.ts";
+import { fetchWithCredentialRedirects, getWebSearchConfigPath, isRecord, recencyCutoff, resolveProviderApiUrl } from "./utils.ts";
 
 const KEENABLE_SEARCH_URL = "https://api.keenable.ai/v1/search";
 // Without a key the request goes to the public endpoint, which identifies the caller
@@ -109,10 +109,9 @@ function invalidResponse(message: string): Error {
 }
 
 function parseResponse(value: unknown): KeenableResult[] {
-	if (!value || typeof value !== "object" || Array.isArray(value)) throw invalidResponse("expected an object envelope");
-	const envelope = value as Record<string, unknown>;
-	if (!Array.isArray(envelope.results)) throw invalidResponse("expected results array");
-	return envelope.results as KeenableResult[];
+	if (!isRecord(value)) throw invalidResponse("expected an object envelope");
+	if (!Array.isArray(value.results)) throw invalidResponse("expected results array");
+	return value.results as KeenableResult[];
 }
 
 // The public endpoint needs no key, so the provider is always usable once selected.

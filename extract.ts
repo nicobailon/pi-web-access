@@ -29,7 +29,7 @@ import { extractWithBrightDataUnlocker, isBrightDataUnlockerAvailable } from "./
 import { isVideoFile, extractVideo, extractVideoFrame, getLocalVideoDuration, localFilePath, resolveFilePath } from "./video-extract.ts";
 import { appendDeclaredWebLinks, discoverDeclaredWebLinks, type DeclaredWebLink } from "./declared-web-links.ts";
 import { fetchRemoteUrl, loadConfiguredFetchContentUserAgent, loadFetchContentCurl, loadFetchContentDomainPolicy, loadFetchContentRedirectPolicy, loadFetchContentUserAgent, loadSsrfConfig, trustedEnvProxyFor, validateRemoteUrl, type DomainPolicy, type Lookup, type RedirectPolicy, type SsrfConfig } from "./ssrf-protection.ts";
-import { createCurlFetch, formatSeconds, getWebSearchConfigPath, type ProxiedRequestInit } from "./utils.ts";
+import { createCurlFetch, formatSeconds, getWebSearchConfigPath, isRecord, type ProxiedRequestInit } from "./utils.ts";
 import { getRetrievalOnlyPolicy, isModelFetchProvider, retrievalOnlyExhaustedError } from "./retrieval-only.ts";
 import { extractWithCustomProvider, parseCustomFetchProviders, type CustomFetchProviderConfig } from "./custom-fetch.ts";
 import { isImageEnabled } from "./feature-config.ts";
@@ -49,20 +49,19 @@ function loadFetchTimeoutMs(): number {
 	try {
 		raw = JSON.parse(readFileSync(WEB_SEARCH_CONFIG_PATH, "utf-8"));
 	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		throw new Error(`Failed to parse ${WEB_SEARCH_CONFIG_PATH}: ${message}`);
+		throw new Error(`Failed to parse ${WEB_SEARCH_CONFIG_PATH}: ${errorMessage(err)}`);
 	}
-	if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+	if (!isRecord(raw)) {
 		throw new Error(`Invalid config in ${WEB_SEARCH_CONFIG_PATH}: expected a JSON object`);
 	}
 
-	const fetchConfig = (raw as Record<string, unknown>).fetch;
+	const fetchConfig = raw.fetch;
 	if (fetchConfig === undefined) return DEFAULT_TIMEOUT_MS;
-	if (!fetchConfig || typeof fetchConfig !== "object" || Array.isArray(fetchConfig)) {
+	if (!isRecord(fetchConfig)) {
 		throw new Error(`fetch in ${WEB_SEARCH_CONFIG_PATH} must be an object`);
 	}
 
-	const value = (fetchConfig as Record<string, unknown>).timeout;
+	const value = fetchConfig.timeout;
 	if (value === undefined) return DEFAULT_TIMEOUT_MS;
 	if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
 		throw new Error(`Invalid fetch.timeout in ${WEB_SEARCH_CONFIG_PATH}: expected a positive finite number of seconds, got ${JSON.stringify(value)}`);
@@ -71,7 +70,7 @@ function loadFetchTimeoutMs(): number {
 	if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_CONFIGURED_TIMEOUT_MS) {
 		throw new Error(`Invalid fetch.timeout in ${WEB_SEARCH_CONFIG_PATH}: converted timeout must be a finite safe integer from 1 through ${MAX_CONFIGURED_TIMEOUT_MS} milliseconds`);
 	}
-	return Math.max(1, timeoutMs);
+	return timeoutMs;
 }
 
 const NON_RECOVERABLE_ERRORS = ["Unsupported content type", "Response too large", "PDF extraction is disabled", "Image fetching is disabled", "fetchContent.curl command not found"];
@@ -82,10 +81,9 @@ const REMOVED_FETCH_PROVIDERS = ["search1api", "specstream"];
 export type FetchProvider = typeof FETCH_PROVIDERS[number];
 // `providers` holds built-in names and names defined under customFetchProviders.
 type FetchRouting = { providers: string[]; allowRemoteHostedProviders: boolean; custom: Map<string, CustomFetchProviderConfig> };
+type FallbackReader = { label: string; available?: () => boolean | Promise<boolean>; read: () => Promise<ExtractedContent | null> };
 const DEFAULT_FETCH_PROVIDER_ORDER: FetchProvider[] = ["http", "firecrawl", "crawl4ai", "jina", "tinyfish", "querit", "kagi", "ollama", "parallel", "brightdata", "gemini"];
 const REMOTE_HOSTED_FETCH_PROVIDERS = new Set<string>(["jina", "tinyfish", "querit", "kagi", "ollama", "parallel", "parallel-mcp", "brightdata", "gemini", "deepseek", "exa", "tabstack"]);
-
-const HEAD_ELEMENTS = new Set(["base", "link", "meta", "noscript", "script", "style", "template", "title"]);
 
 // Chrome's HTML parser stops nesting elements at this depth, and the deepest real page measured had 75
 // levels. Readability and Defuddle slow down much faster than the depth grows, and so does linkedom's
@@ -112,6 +110,8 @@ async function nestsTooDeep(html: string): Promise<boolean> {
 	parser.write(html);
 	return tooDeep;
 }
+
+const HEAD_ELEMENTS = new Set(["base", "link", "meta", "noscript", "script", "style", "template", "title"]);
 
 /**
  * Parses a page and adds the html, head and body elements it leaves out. Their
@@ -167,10 +167,7 @@ function isDefuddleConsoleError(args: Parameters<typeof console.error>): boolean
 async function extractWithDefuddle(text: string, url: string): Promise<{ title: string; content: string } | null> {
 	const { Defuddle } = await import("defuddle/node");
 	const document = await parsePage(text);
-	Object.defineProperty(document, "location", {
-		value: new URL(url),
-		configurable: true,
-	});
+	Object.defineProperty(document, "location", { value: new URL(url), configurable: true });
 	let processingError: unknown;
 	const originalConsoleError = console.error;
 	console.error = (...args) => {
@@ -271,13 +268,9 @@ async function fetchAuthenticatedRemoteUrl(
 	validationOptions: { ssrf: SsrfConfig; domainPolicy: DomainPolicy; lookup?: Lookup; proxy?: string; redirects?: RedirectPolicy },
 	profile: AuthFetchProfile,
 ): Promise<Response> {
-	let current = await validateRemoteUrl(url, {
-		allowRanges: validationOptions.ssrf.allowRanges,
-		trustEnvProxy: validationOptions.ssrf.trustEnvProxy,
-		domainPolicy: validationOptions.domainPolicy,
-		proxy: validationOptions.proxy,
-		...(validationOptions.lookup ? { lookup: validationOptions.lookup } : {}),
-	});
+	const { ssrf, domainPolicy, proxy, lookup } = validationOptions;
+	const validation = { allowRanges: ssrf.allowRanges, trustEnvProxy: ssrf.trustEnvProxy, domainPolicy, proxy, ...(lookup ? { lookup } : {}) };
+	let current = await validateRemoteUrl(url, validation);
 	const originalOrigin = current.origin;
 	let requestInit = init;
 	for (let redirects = 0; redirects <= 5; redirects++) {
@@ -293,13 +286,7 @@ async function fetchAuthenticatedRemoteUrl(
 		if (validationOptions.redirects === "same-origin" && next.origin !== originalOrigin) {
 			throw new Error(`Refused cross-origin redirect by fetch_content redirect policy: ${originalOrigin} -> ${next.origin}`);
 		}
-		current = await validateRemoteUrl(next, {
-			allowRanges: validationOptions.ssrf.allowRanges,
-			trustEnvProxy: validationOptions.ssrf.trustEnvProxy,
-			domainPolicy: validationOptions.domainPolicy,
-			proxy: validationOptions.proxy,
-			...(validationOptions.lookup ? { lookup: validationOptions.lookup } : {}),
-		});
+		current = await validateRemoteUrl(next, validation);
 		authFetchRedirectGuard(profile, from, current);
 		if (response.status === 303 || ((response.status === 301 || response.status === 302) && requestInit.method?.toUpperCase() === "POST")) {
 			const { body: _body, ...nextInit } = requestInit;
@@ -317,13 +304,10 @@ function loadFetchRouting(): FetchRouting {
 	let raw: Record<string, unknown>;
 	try {
 		const parsed: unknown = JSON.parse(readFileSync(WEB_SEARCH_CONFIG_PATH, "utf-8"));
-		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-			throw new Error("expected a JSON object");
-		}
-		raw = parsed as Record<string, unknown>;
+		if (!isRecord(parsed)) throw new Error("expected a JSON object");
+		raw = parsed;
 	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		throw new Error(`Failed to parse ${WEB_SEARCH_CONFIG_PATH}: ${message}`);
+		throw new Error(`Failed to parse ${WEB_SEARCH_CONFIG_PATH}: ${errorMessage(err)}`);
 	}
 
 	const custom = parseCustomFetchProviders(raw.customFetchProviders, [...FETCH_PROVIDERS, ...REMOVED_FETCH_PROVIDERS], WEB_SEARCH_CONFIG_PATH);
@@ -331,12 +315,9 @@ function loadFetchRouting(): FetchRouting {
 		return { providers: DEFAULT_FETCH_PROVIDER_ORDER, allowRemoteHostedProviders: false, custom };
 	}
 	const routing = raw.fetchRouting;
-	if (!routing || typeof routing !== "object" || Array.isArray(routing)) {
-		throw new Error(`fetchRouting in ${WEB_SEARCH_CONFIG_PATH} must be an object`);
-	}
+	if (!isRecord(routing)) throw new Error(`fetchRouting in ${WEB_SEARCH_CONFIG_PATH} must be an object`);
 
-	const routingConfig = routing as Record<string, unknown>;
-	const providersValue = routingConfig.providers;
+	const providersValue = routing.providers;
 	let providers: string[] = DEFAULT_FETCH_PROVIDER_ORDER;
 	if (providersValue !== undefined) {
 		if (!Array.isArray(providersValue) || providersValue.length === 0) {
@@ -359,7 +340,7 @@ function loadFetchRouting(): FetchRouting {
 		}
 	}
 
-	const allowRemoteHostedProvidersValue = routingConfig.allowRemoteHostedProviders;
+	const allowRemoteHostedProvidersValue = routing.allowRemoteHostedProviders;
 	if (allowRemoteHostedProvidersValue !== undefined && typeof allowRemoteHostedProvidersValue !== "boolean") {
 		throw new Error(`fetchRouting.allowRemoteHostedProviders in ${WEB_SEARCH_CONFIG_PATH} must be a boolean`);
 	}
@@ -525,9 +506,7 @@ async function extractWithJinaReader(
 		activityMonitor.logComplete(activityId, res.status);
 
 		const contentStart = content.indexOf("Markdown Content:");
-		if (contentStart < 0) {
-			return null;
-		}
+		if (contentStart < 0) return null;
 
 		const markdownPart = content.slice(contentStart + 17).trim(); // 17 = "Markdown Content:".length
 
@@ -538,15 +517,10 @@ async function extractWithJinaReader(
 			return null;
 		}
 
-		const title = extractHeadingTitle(markdownPart) ?? (new URL(url).pathname.split("/").pop() || url);
-		return { url, title, content: markdownPart, error: null };
+		return { url, title: extractTextTitle(markdownPart, url), content: markdownPart, error: null };
 	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		if (message.toLowerCase().includes("abort")) {
-			activityMonitor.logComplete(activityId, 0);
-		} else {
-			activityMonitor.logError(activityId, message);
-		}
+		if (isAbortError(err)) activityMonitor.logComplete(activityId, 0);
+		else activityMonitor.logError(activityId, errorMessage(err));
 		return null;
 	}
 }
@@ -691,9 +665,7 @@ export async function extractContent(
 	signal?: AbortSignal,
 	options?: ExtractOptions,
 ): Promise<ExtractedContent> {
-	if (signal?.aborted) {
-		return { url, title: "", content: "", error: "Aborted" };
-	}
+	if (signal?.aborted) return abortedResult(url);
 
 	let redirectPolicy: RedirectPolicy | undefined;
 	try {
@@ -786,67 +758,35 @@ export async function extractContent(
 	if (options?.timestamp) {
 		const spec = parseTimestampSpec(options.timestamp);
 		if (!spec) {
-			return {
-				url,
-				title: "",
-				content: "",
-				error: `Invalid timestamp format: "${options.timestamp}". Use "H:MM:SS", "MM:SS", "85", or "start-end".`,
-			};
+			return { url, title: "", content: "", error: `Invalid timestamp format: "${options.timestamp}". Use "H:MM:SS", "MM:SS", "85", or "start-end".` };
 		}
 
 		const frameCount = options.frames;
+		// A single time with `frames` is a range of frames MIN_FRAME_INTERVAL apart.
+		const isRange = spec.type === "range" || Boolean(frameCount);
+		const start = spec.type === "range" ? spec.start : spec.seconds;
+		const end = spec.type === "range" ? spec.end : start + ((frameCount || 1) - 1) * MIN_FRAME_INTERVAL;
+		const label = `${formatSeconds(start)}-${formatSeconds(end)}`;
+		const title = isRange ? `Frames ${label}` : `Frame at ${options.timestamp}`;
+		// mimeType marks the image as the payload (like direct-image fetches); a
+		// text result with a bonus thumbnail stays without one.
+		const singleFrameResult = (frame: FrameResult): ExtractedContent => "error" in frame
+			? { url, title, content: frame.error, error: frame.error }
+			: { url, title, content: `Video frame at ${options.timestamp}`, error: null, thumbnail: frame, mimeType: frame.mimeType };
 		const ytInfo = isYouTubeURL(url);
 		if (ytInfo.isYouTube && ytInfo.videoId) {
 			const streamInfo = await getYouTubeStreamInfo(ytInfo.videoId);
-			if ("error" in streamInfo) {
-				if (spec.type === "range") {
-					const label = `${formatSeconds(spec.start)}-${formatSeconds(spec.end)}`;
-					return { url, title: `Frames ${label}`, content: streamInfo.error, error: streamInfo.error };
-				}
-				if (frameCount) {
-					const end = spec.seconds + (frameCount - 1) * MIN_FRAME_INTERVAL;
-					const label = `${formatSeconds(spec.seconds)}-${formatSeconds(end)}`;
-					return { url, title: `Frames ${label}`, content: streamInfo.error, error: streamInfo.error };
-				}
-				return { url, title: `Frame at ${options.timestamp}`, content: streamInfo.error, error: streamInfo.error };
+			if ("error" in streamInfo) return { url, title, content: streamInfo.error, error: streamInfo.error };
+			if (streamInfo.duration !== null && end > streamInfo.duration) {
+				const error = `Timestamp ${formatSeconds(end)} exceeds video duration (${formatSeconds(Math.floor(streamInfo.duration))})`;
+				return { url, title, content: error, error };
 			}
-
-			if (spec.type === "range") {
-				const label = `${formatSeconds(spec.start)}-${formatSeconds(spec.end)}`;
-				if (streamInfo.duration !== null && spec.end > streamInfo.duration) {
-					const error = `Timestamp ${formatSeconds(spec.end)} exceeds video duration (${formatSeconds(Math.floor(streamInfo.duration))})`;
-					return { url, title: `Frames ${label}`, content: error, error };
-				}
-				const timestamps = frameCount
-					? computeRangeTimestamps(spec.start, spec.end, frameCount)
-					: computeRangeTimestamps(spec.start, spec.end);
+			if (isRange) {
+				const timestamps = computeRangeTimestamps(start, end, frameCount || undefined);
 				const result = await extractYouTubeFrames(ytInfo.videoId, timestamps, streamInfo);
 				return buildFrameResult(url, label, timestamps.length, result.frames, result.error, result.duration ?? undefined);
 			}
-
-			if (frameCount) {
-				const end = spec.seconds + (frameCount - 1) * MIN_FRAME_INTERVAL;
-				const label = `${formatSeconds(spec.seconds)}-${formatSeconds(end)}`;
-				if (streamInfo.duration !== null && end > streamInfo.duration) {
-					const error = `Timestamp ${formatSeconds(end)} exceeds video duration (${formatSeconds(Math.floor(streamInfo.duration))})`;
-					return { url, title: `Frames ${label}`, content: error, error };
-				}
-				const timestamps = computeRangeTimestamps(spec.seconds, end, frameCount);
-				const result = await extractYouTubeFrames(ytInfo.videoId, timestamps, streamInfo);
-				return buildFrameResult(url, label, timestamps.length, result.frames, result.error, result.duration ?? undefined);
-			}
-
-			if (streamInfo.duration !== null && spec.seconds > streamInfo.duration) {
-				const error = `Timestamp ${formatSeconds(spec.seconds)} exceeds video duration (${formatSeconds(Math.floor(streamInfo.duration))})`;
-				return { url, title: `Frame at ${options.timestamp}`, content: error, error };
-			}
-			const frame = await extractYouTubeFrame(ytInfo.videoId, spec.seconds, streamInfo);
-			if ("error" in frame) {
-				return { url, title: `Frame at ${options.timestamp}`, content: frame.error, error: frame.error };
-			}
-			// mimeType marks the image as the payload (like direct-image fetches); a
-			// text result with a bonus thumbnail stays without one.
-			return { url, title: `Frame at ${options.timestamp}`, content: `Video frame at ${options.timestamp}`, error: null, thumbnail: frame, mimeType: frame.mimeType };
+			return singleFrameResult(await extractYouTubeFrame(ytInfo.videoId, start, streamInfo));
 		}
 
 		const localVideo = safeVideoInfo(url);
@@ -854,28 +794,13 @@ export async function extractContent(
 			return { url, title: "", content: "", error: localVideo.error };
 		}
 		if (localVideo.status === "video") {
-			if (spec.type === "range") {
-				const timestamps = frameCount
-					? computeRangeTimestamps(spec.start, spec.end, frameCount)
-					: computeRangeTimestamps(spec.start, spec.end);
-				const result = await extractLocalFrames(localVideo.info.absolutePath, timestamps);
-				const label = `${formatSeconds(spec.start)}-${formatSeconds(spec.end)}`;
+			const filePath = localVideo.info.absolutePath;
+			if (isRange) {
+				const timestamps = computeRangeTimestamps(start, end, frameCount || undefined);
+				const result = await extractLocalFrames(filePath, timestamps);
 				return buildFrameResult(url, label, timestamps.length, result.frames, result.error);
 			}
-
-			if (frameCount) {
-				const end = spec.seconds + (frameCount - 1) * MIN_FRAME_INTERVAL;
-				const timestamps = computeRangeTimestamps(spec.seconds, end, frameCount);
-				const result = await extractLocalFrames(localVideo.info.absolutePath, timestamps);
-				const label = `${formatSeconds(spec.seconds)}-${formatSeconds(end)}`;
-				return buildFrameResult(url, label, timestamps.length, result.frames, result.error);
-			}
-
-			const frame = await extractVideoFrame(localVideo.info.absolutePath, spec.seconds);
-			if ("error" in frame) {
-				return { url, title: `Frame at ${options.timestamp}`, content: frame.error, error: frame.error };
-			}
-			return { url, title: `Frame at ${options.timestamp}`, content: `Video frame at ${options.timestamp}`, error: null, thumbnail: frame, mimeType: frame.mimeType };
+			return singleFrameResult(await extractVideoFrame(filePath, start));
 		}
 
 		return { url, title: "", content: "", error: "Timestamp extraction only works with YouTube and local video files" };
@@ -910,11 +835,8 @@ export async function extractContent(
 		if (ghIssuePrResult) return ghIssuePrResult;
 		if (signal?.aborted) return abortedResult(url);
 	} catch (err) {
-		const message = errorMessage(err);
 		if (isAbortError(err)) return abortedResult(url);
-		if (isConfigParseError(err)) {
-			return { url, title: "", content: "", error: message };
-		}
+		if (isConfigParseError(err)) return { url, title: "", content: "", error: errorMessage(err) };
 	}
 
 	try {
@@ -922,11 +844,8 @@ export async function extractContent(
 		if (ghResult) return ghResult;
 		if (signal?.aborted) return abortedResult(url);
 	} catch (err) {
-		const message = errorMessage(err);
 		if (isAbortError(err)) return abortedResult(url);
-		if (isConfigParseError(err)) {
-			return { url, title: "", content: "", error: message };
-		}
+		if (isConfigParseError(err)) return { url, title: "", content: "", error: errorMessage(err) };
 	}
 
 	const ytInfo = isYouTubeURL(url);
@@ -942,16 +861,10 @@ export async function extractContent(
 			if (ytResult) return ytResult;
 			if (signal?.aborted) return abortedResult(url);
 		} catch (err) {
-			const message = errorMessage(err);
 			if (isAbortError(err)) return abortedResult(url);
-			return { url, title: "", content: "", error: message };
+			return { url, title: "", content: "", error: errorMessage(err) };
 		}
-		return {
-			url,
-			title: "",
-			content: "",
-			error: youTubeAccessError(options?.browserCookieConsent),
-		};
+		return { url, title: "", content: "", error: youTubeAccessError(options?.browserCookieConsent) };
 	}
 
 	if (signal?.aborted) return abortedResult(url);
@@ -985,12 +898,7 @@ export async function extractContent(
 			? fetchRouting.providers.filter(provider => !REMOTE_HOSTED_FETCH_PROVIDERS.has(provider) && !fetchRouting.custom.has(provider))
 			: fetchRouting.providers;
 	if (providerOrder.length === 0) {
-		return {
-			url,
-			title: "",
-			content: "",
-			error: "Remote hosted fetch providers are disabled unless fetchRouting.allowRemoteHostedProviders is true",
-		};
+		return { url, title: "", content: "", error: "Remote hosted fetch providers are disabled unless fetchRouting.allowRemoteHostedProviders is true" };
 	}
 
 	let httpResult: ExtractedContent | null = null;
@@ -1014,18 +922,29 @@ export async function extractContent(
 		return null;
 	};
 
-	let firecrawlError: string | null = null;
-	let crawl4aiError: string | null = null;
-	let tinyfishError: string | null = null;
-	let queritError: string | null = null;
-	let tabstackError: string | null = null;
-	let kagiError: string | null = null;
-	let ollamaError: string | null = null;
-	let parallelError: string | null = null;
-	let parallelMcpError: string | null = null;
-	let brightdataError: string | null = null;
-	let deepseekError: string | null = null;
-	let exaError: string | null = null;
+	const timeoutAndLookup = { timeoutMs: options?.timeoutMs, ...(options?.lookup ? { lookup: options.lookup } : {}) };
+	const withSsrf = () => ({ ...timeoutAndLookup, ssrf: loadSsrfConfig() });
+	// Failures are reported in this order, whatever order routing tries the readers in.
+	const fallbackReaders: Record<Exclude<FetchProvider, "http" | "gemini">, FallbackReader> = {
+		firecrawl: { label: "Firecrawl", available: isFirecrawlAvailable, read: () => extractWithFirecrawl(url, signal, withSsrf()) },
+		crawl4ai: { label: "Crawl4AI", available: isCrawl4aiAvailable, read: () => extractWithCrawl4ai(url, signal, withSsrf()) },
+		jina: { label: "Jina Reader", read: () => extractWithJinaReader(url, fetchTimeoutMs, signal, options?.lookup) },
+		tinyfish: { label: "TinyFish", available: isTinyFishAvailable, read: () => extractWithTinyFish(url, signal, options) },
+		querit: { label: "Querit", available: isQueritAvailable, read: () => extractWithQuerit(url, signal, options) },
+		kagi: { label: "Kagi", available: isKagiExtractAvailable, read: () => extractWithKagi(url, signal, withSsrf()) },
+		ollama: { label: "Ollama", available: isOllamaFetchAvailable, read: () => extractWithOllama(url, signal, withSsrf()) },
+		parallel: { label: "Parallel", available: isParallelAvailable, read: () => extractWithParallel(url, signal, options) },
+		"parallel-mcp": { label: "Parallel MCP", read: () => extractWithParallelMcp(url, signal, options) },
+		brightdata: { label: "Bright Data", available: isBrightDataUnlockerAvailable, read: () => extractWithBrightDataUnlocker(url, signal, withSsrf()) },
+		deepseek: {
+			label: "DeepSeek",
+			available: () => isDeepSeekAvailable(options?.modelRegistry),
+			read: () => extractWithDeepSeek(url, signal, { ...timeoutAndLookup, ...(options?.modelRegistry ? { modelRegistry: options.modelRegistry } : {}) }),
+		},
+		exa: { label: "Exa", available: hasExaApiKey, read: () => extractWithExa(url, signal, timeoutAndLookup) },
+		tabstack: { label: "Tabstack", available: isTabstackAvailable, read: () => extractWithTabstack(url, signal, options) },
+	};
+	const readerErrors = new Map<string, string>();
 	const customErrors = new Map<string, string>();
 
 	if (remoteUrl && providerOrder[0] !== "http") {
@@ -1059,222 +978,29 @@ export async function extractContent(
 			continue;
 		}
 
-		if (provider === "firecrawl") {
-			try {
-				if (isFirecrawlAvailable()) {
-					const ssrf = loadSsrfConfig();
-					const firecrawlResult = await extractWithFirecrawl(url, signal, {
-						timeoutMs: options?.timeoutMs,
-						...(options?.lookup ? { lookup: options.lookup } : {}),
-						ssrf,
-					});
-					if (firecrawlResult) return withDeclaredLinks(firecrawlResult);
-				}
-			} catch (err) {
-				if (isAbortError(err)) return abortedResult(url);
-				firecrawlError = errorMessage(err);
-				if (isConfigParseError(err)) return parseErrorResult(firecrawlError);
-			}
-			continue;
-		}
-
-		if (provider === "crawl4ai") {
-			try {
-				if (isCrawl4aiAvailable()) {
-					const ssrf = loadSsrfConfig();
-					const crawl4aiResult = await extractWithCrawl4ai(url, signal, {
-						timeoutMs: options?.timeoutMs,
-						...(options?.lookup ? { lookup: options.lookup } : {}),
-						ssrf,
-					});
-					if (crawl4aiResult) return withDeclaredLinks(crawl4aiResult);
-				}
-			} catch (err) {
-				if (signal?.aborted || isAbortException(err)) return abortedResult(url);
-				crawl4aiError = errorMessage(err);
-				if (isConfigParseError(err)) return parseErrorResult(crawl4aiError);
-			}
-			continue;
-		}
-
-		if (provider === "jina") {
-			const jinaResult = await extractWithJinaReader(url, fetchTimeoutMs, signal, options?.lookup);
-			if (jinaResult) return withDeclaredLinks(jinaResult);
-			continue;
-		}
-
-		if (provider === "tinyfish") {
-			try {
-				if (isTinyFishAvailable()) {
-					const tinyfishResult = await extractWithTinyFish(url, signal, options);
-					if (tinyfishResult) return withDeclaredLinks(tinyfishResult);
-				}
-			} catch (err) {
-				if (isAbortError(err)) return abortedResult(url);
-				tinyfishError = errorMessage(err);
-				if (isConfigParseError(err)) return parseErrorResult(tinyfishError);
-			}
-			continue;
-		}
-
-		if (provider === "querit") {
-			try {
-				if (isQueritAvailable()) {
-					const queritResult = await extractWithQuerit(url, signal, options);
-					if (queritResult) return withDeclaredLinks(queritResult);
-				}
-			} catch (err) {
-				if (isAbortError(err)) return abortedResult(url);
-				queritError = errorMessage(err);
-				if (isConfigParseError(err)) return parseErrorResult(queritError);
-			}
-			continue;
-		}
-
-		if (provider === "tabstack") {
-			try {
-				if (isTabstackAvailable()) {
-					const tabstackResult = await extractWithTabstack(url, signal, options);
-					if (tabstackResult) return withDeclaredLinks(tabstackResult);
-				}
-			} catch (err) {
-				if (isAbortError(err)) return abortedResult(url);
-				tabstackError = errorMessage(err);
-				if (isConfigParseError(err)) return parseErrorResult(tabstackError);
-			}
-			continue;
-		}
-
-		if (provider === "kagi") {
-			try {
-				if (isKagiExtractAvailable()) {
-					const ssrf = loadSsrfConfig();
-					const kagiResult = await extractWithKagi(url, signal, {
-						timeoutMs: options?.timeoutMs,
-						...(options?.lookup ? { lookup: options.lookup } : {}),
-						ssrf,
-					});
-					if (kagiResult) return withDeclaredLinks(kagiResult);
-				}
-			} catch (err) {
-				if (isAbortError(err)) return abortedResult(url);
-				kagiError = errorMessage(err);
-				if (isConfigParseError(err)) return parseErrorResult(kagiError);
-			}
-			continue;
-		}
-
-		if (provider === "ollama") {
-			try {
-				if (isOllamaFetchAvailable()) {
-					const ssrf = loadSsrfConfig();
-					const ollamaResult = await extractWithOllama(url, signal, {
-						timeoutMs: options?.timeoutMs,
-						...(options?.lookup ? { lookup: options.lookup } : {}),
-						ssrf,
-					});
-					if (ollamaResult) return withDeclaredLinks(ollamaResult);
-				}
-			} catch (err) {
-				if (isAbortError(err)) return abortedResult(url);
-				ollamaError = errorMessage(err);
-				if (isConfigParseError(err)) return parseErrorResult(ollamaError);
-			}
-			continue;
-		}
-
-		if (provider === "parallel") {
-			try {
-				if (isParallelAvailable()) {
-					const parallelResult = await extractWithParallel(url, signal, options);
-					if (parallelResult) return withDeclaredLinks(parallelResult);
-				}
-			} catch (err) {
-				if (isAbortError(err)) return abortedResult(url);
-				parallelError = errorMessage(err);
-				if (isConfigParseError(err)) return parseErrorResult(parallelError);
-			}
-			continue;
-		}
-
-		if (provider === "parallel-mcp") {
-			try {
-				const parallelMcpResult = await extractWithParallelMcp(url, signal, options);
-				if (parallelMcpResult) return withDeclaredLinks(parallelMcpResult);
-			} catch (err) {
-				if (isAbortError(err)) return abortedResult(url);
-				parallelMcpError = errorMessage(err);
-				if (isConfigParseError(err)) return parseErrorResult(parallelMcpError);
-			}
-			continue;
-		}
-
-		if (provider === "brightdata") {
-			try {
-				if (isBrightDataUnlockerAvailable()) {
-					const ssrf = loadSsrfConfig();
-					const brightdataResult = await extractWithBrightDataUnlocker(url, signal, {
-						timeoutMs: options?.timeoutMs,
-						...(options?.lookup ? { lookup: options.lookup } : {}),
-						ssrf,
-					});
-					if (brightdataResult) return withDeclaredLinks(brightdataResult);
-				}
-			} catch (err) {
-				if (isAbortError(err)) return abortedResult(url);
-				brightdataError = errorMessage(err);
-				if (isConfigParseError(err)) return parseErrorResult(brightdataError);
-			}
-			continue;
-		}
-
 		if (provider === "gemini") {
-			let geminiResult: ExtractedContent | null = null;
 			try {
-				geminiResult = await extractWithUrlContext(url, signal)
-					?? await extractWithGeminiWeb(url, signal);
+				const result = await extractWithUrlContext(url, signal) ?? await extractWithGeminiWeb(url, signal);
+				if (result) return withDeclaredLinks(result);
 			} catch (err) {
 				if (isAbortError(err)) return abortedResult(url);
-				if (err instanceof CredentialResolutionError || isConfigParseError(err)) {
-					return parseErrorResult(errorMessage(err));
-				}
-			}
-			if (geminiResult) return withDeclaredLinks(geminiResult);
-		}
-
-		if (provider === "deepseek") {
-			try {
-				if (await isDeepSeekAvailable(options?.modelRegistry)) {
-					const deepseekResult = await extractWithDeepSeek(url, signal, {
-						timeoutMs: options?.timeoutMs,
-						...(options?.lookup ? { lookup: options.lookup } : {}),
-						...(options?.modelRegistry ? { modelRegistry: options.modelRegistry } : {}),
-					});
-					if (deepseekResult) return withDeclaredLinks(deepseekResult);
-				}
-			} catch (err) {
-				if (isAbortError(err)) return abortedResult(url);
-				deepseekError = errorMessage(err);
-				if (isConfigParseError(err)) return parseErrorResult(deepseekError);
+				if (err instanceof CredentialResolutionError || isConfigParseError(err)) return parseErrorResult(errorMessage(err));
 			}
 			continue;
 		}
 
-		if (provider === "exa") {
-			try {
-				if (hasExaApiKey()) {
-					const exaResult = await extractWithExa(url, signal, {
-						timeoutMs: options?.timeoutMs,
-						...(options?.lookup ? { lookup: options.lookup } : {}),
-					});
-					if (exaResult) return withDeclaredLinks(exaResult);
-				}
-			} catch (err) {
-				if (isAbortError(err)) return abortedResult(url);
-				exaError = errorMessage(err);
-				if (isConfigParseError(err)) return parseErrorResult(exaError);
+		const reader = fallbackReaders[provider as keyof typeof fallbackReaders];
+		try {
+			if (await (reader.available?.() ?? true)) {
+				const result = await reader.read();
+				if (result) return withDeclaredLinks(result);
 			}
-			continue;
+		} catch (err) {
+			// Crawl4AI's own errors can mention "abort" without a cancelled call.
+			if (provider === "crawl4ai" ? signal?.aborted || isAbortException(err) : isAbortError(err)) return abortedResult(url);
+			const message = errorMessage(err);
+			if (isConfigParseError(err)) return parseErrorResult(message);
+			readerErrors.set(provider, message);
 		}
 	}
 
@@ -1282,9 +1008,6 @@ export async function extractContent(
 	const finalHttpResult = httpResult as ExtractedContent | null;
 	if (finalHttpResult && declaredLinks.length > 0) return { ...finalHttpResult, error: null };
 
-	// A definitive 404/410 from the origin means no extraction provider can
-	// retrieve the page, so the provider-configuration checklist below would
-	// send users down the wrong path. Point at search instead.
 	if (finalHttpResult?.status === 404 || finalHttpResult?.status === 410) {
 		return { ...finalHttpResult, error: notFoundGuidance(finalHttpResult, options?.toolNames) };
 	}
@@ -1295,18 +1018,10 @@ export async function extractContent(
 	const jinaHint = jinaReaderGuidance(fetchRouting, providerOrder, Boolean(remoteUrl) && !fetchRouting.allowRemoteHostedProviders);
 	const guidance = [
 		finalHttpResult?.error ?? "No fetch_content provider returned content",
-		...(firecrawlError ? [`Firecrawl fallback failed: ${firecrawlError}`] : []),
-		...(crawl4aiError ? [`Crawl4AI fallback failed: ${crawl4aiError}`] : []),
-		...(tinyfishError ? [`TinyFish fallback failed: ${tinyfishError}`] : []),
-		...(queritError ? [`Querit fallback failed: ${queritError}`] : []),
-		...(kagiError ? [`Kagi fallback failed: ${kagiError}`] : []),
-		...(ollamaError ? [`Ollama fallback failed: ${ollamaError}`] : []),
-		...(parallelError ? [`Parallel fallback failed: ${parallelError}`] : []),
-		...(parallelMcpError ? [`Parallel MCP fallback failed: ${parallelMcpError}`] : []),
-		...(brightdataError ? [`Bright Data fallback failed: ${brightdataError}`] : []),
-		...(deepseekError ? [`DeepSeek fallback failed: ${deepseekError}`] : []),
-		...(exaError ? [`Exa fallback failed: ${exaError}`] : []),
-		...(tabstackError ? [`Tabstack fallback failed: ${tabstackError}`] : []),
+		...Object.entries(fallbackReaders).flatMap(([name, { label }]) => {
+			const error = readerErrors.get(name);
+			return error ? [`${label} fallback failed: ${error}`] : [];
+		}),
 		...[...customErrors].map(([name, message]) => `${name} fallback failed: ${message}`),
 		"",
 		"Fallback options:",
@@ -1377,9 +1092,7 @@ function isLikelyJSRendered(html: string): boolean {
 	const bodyMatch = html.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
 	if (!bodyMatch) return false;
 
-	const bodyHtml = bodyMatch[1];
-
-	const textContent = bodyHtml
+	const textContent = bodyMatch[1]
 		.replace(/<script[\s\S]*?<\/script>/gi, "")
 		.replace(/<style[\s\S]*?<\/style>/gi, "")
 		.replace(/<[^>]+>/g, "")
@@ -1551,13 +1264,7 @@ async function extractViaHttp(
 
 		if (!response.ok && options?.mode !== "raw") {
 			activityMonitor.logComplete(activityId, response.status);
-			return {
-				url,
-				title: "",
-				content: "",
-				error: `HTTP ${response.status}: ${response.statusText}`,
-				status: response.status,
-			};
+			return { url, title: "", content: "", error: `HTTP ${response.status}: ${response.statusText}`, status: response.status };
 		}
 
 		const contentLengthHeader = response.headers.get("content-length");
@@ -1663,12 +1370,9 @@ async function extractViaHttp(
 					error: null,
 				};
 			} catch (err) {
-				const message = err instanceof Error ? err.message : String(err);
+				const message = errorMessage(err);
 				activityMonitor.logError(activityId, message);
-				if (message.startsWith("PDF exceeds configured pdf.maxSizeMB limit")) {
-					return { url, title: "", content: "", error: message };
-				}
-				if (err instanceof CredentialResolutionError || isConfigParseError(err)) {
+				if (message.startsWith("PDF exceeds configured pdf.maxSizeMB limit") || err instanceof CredentialResolutionError || isConfigParseError(err)) {
 					return { url, title: "", content: "", error: message };
 				}
 				return { url, title: "", content: "", error: `PDF extraction failed: ${message}` };
@@ -1681,12 +1385,7 @@ async function extractViaHttp(
 			contentType.includes("video/") ||
 			contentType.includes("application/zip")) {
 			activityMonitor.logComplete(activityId, response.status);
-			return {
-				url,
-				title: "",
-				content: "",
-				error: `Unsupported content type: ${contentType.split(";")[0]}`,
-			};
+			return { url, title: "", content: "", error: `Unsupported content type: ${contentType.split(";")[0]}` };
 		}
 
 		const text = await readTextResponseWithLimit(response, maxResponseSize);
@@ -1728,54 +1427,30 @@ async function extractViaHttp(
 
 		const document = await parsePage(text);
 		const documentTitle = document.title?.trim() ?? "";
-		const declaredLinks = discoverDeclaredWebLinks(
-			document,
-			response.headers.get("link"),
-			response.url || url,
-		);
+		const declaredLinks = discoverDeclaredWebLinks(document, response.headers.get("link"), response.url || url);
+		const pageResult = (title: string, content: string, error: string | null = null): HttpExtractedContent =>
+			({ url, title, content: appendDeclaredWebLinks(content, declaredLinks), error, declaredLinks });
 		const { Readability } = await import("@mozilla/readability");
-		const reader = new Readability(document);
-		const article = reader.parse();
+		const article = new Readability(document).parse();
 
 		if (!article) {
 			const rscResult = extractRSCContent(text);
 			if (rscResult && rscResult.content.length >= MIN_USEFUL_CONTENT) {
 				activityMonitor.logComplete(activityId, response.status);
-				return {
-					url,
-					title: rscResult.title,
-					content: appendDeclaredWebLinks(rscResult.content, declaredLinks),
-					error: null,
-					declaredLinks,
-				};
+				return pageResult(rscResult.title, rscResult.content);
 			}
 			controller.signal.throwIfAborted();
 			const defuddleResult = await extractWithDefuddle(text, response.url || url);
 			controller.signal.throwIfAborted();
 			if (defuddleResult && defuddleResult.content.length >= MIN_USEFUL_CONTENT) {
 				activityMonitor.logComplete(activityId, response.status);
-				return {
-					url,
-					title: documentTitle || defuddleResult.title,
-					content: appendDeclaredWebLinks(defuddleResult.content, declaredLinks),
-					error: null,
-					declaredLinks,
-				};
+				return pageResult(documentTitle || defuddleResult.title, defuddleResult.content);
 			}
 
 			activityMonitor.logComplete(activityId, response.status);
-			const jsRendered = isLikelyJSRendered(text);
-			const errorMsg = jsRendered
+			return pageResult(documentTitle, "", isLikelyJSRendered(text)
 				? "Page appears to be JavaScript-rendered (content loads dynamically)"
-				: "Could not extract readable content from HTML structure";
-
-			return {
-				url,
-				title: documentTitle,
-				content: appendDeclaredWebLinks("", declaredLinks),
-				error: errorMsg,
-				declaredLinks,
-			};
+				: "Could not extract readable content from HTML structure");
 		}
 
 		if (typeof article.content !== "string") {
@@ -1787,25 +1462,13 @@ async function extractViaHttp(
 		if (markdown.length < MIN_USEFUL_CONTENT) {
 			const rscResult = extractRSCContent(text);
 			if (rscResult && rscResult.content.length >= MIN_USEFUL_CONTENT) {
-				return {
-					url,
-					title: rscResult.title,
-					content: appendDeclaredWebLinks(rscResult.content, declaredLinks),
-					error: null,
-					declaredLinks,
-				};
+				return pageResult(rscResult.title, rscResult.content);
 			}
 			controller.signal.throwIfAborted();
 			const defuddleResult = await extractWithDefuddle(text, response.url || url);
 			controller.signal.throwIfAborted();
 			if (defuddleResult && defuddleResult.content.length >= MIN_USEFUL_CONTENT) {
-				return {
-					url,
-					title: article.title || documentTitle || defuddleResult.title,
-					content: appendDeclaredWebLinks(defuddleResult.content, declaredLinks),
-					error: null,
-					declaredLinks,
-				};
+				return pageResult(article.title || documentTitle || defuddleResult.title, defuddleResult.content);
 			}
 			let error: string | null = "Page appears to be JavaScript-rendered (content loads dynamically)";
 			if (!isLikelyJSRendered(text)) {
@@ -1823,13 +1486,7 @@ async function extractViaHttp(
 				else if (hasExecutableScript) error = `Extracted content appears incomplete: the page has only ${visibleChars} characters of visible text and runs scripts, so content may load dynamically`;
 				else error = extractedChars > 0 ? null : counts;
 			}
-			return {
-				url,
-				title: article.title || documentTitle,
-				content: appendDeclaredWebLinks(markdown, declaredLinks),
-				error,
-				declaredLinks,
-			};
+			return pageResult(article.title || documentTitle, markdown, error);
 		}
 
 		// Readability can keep one block of a page (one section of a guide, a
@@ -1843,30 +1500,15 @@ async function extractViaHttp(
 			const defuddleResult = await extractWithDefuddle(text, response.url || url).catch(() => null);
 			controller.signal.throwIfAborted();
 			if (defuddleResult && defuddleResult.content.length >= MIN_USEFUL_CONTENT && markdownTextLength(defuddleResult.content) >= extractedText * 1.5) {
-				return {
-					url,
-					title: article.title || documentTitle || defuddleResult.title,
-					content: appendDeclaredWebLinks(defuddleResult.content, declaredLinks),
-					error: null,
-					declaredLinks,
-				};
+				return pageResult(article.title || documentTitle || defuddleResult.title, defuddleResult.content);
 			}
 		}
 
-		return {
-			url,
-			title: article.title || documentTitle,
-			content: appendDeclaredWebLinks(markdown, declaredLinks),
-			error: null,
-			declaredLinks,
-		};
+		return pageResult(article.title || documentTitle, markdown);
 	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		if (message.toLowerCase().includes("abort")) {
-			activityMonitor.logComplete(activityId, 0);
-		} else {
-			activityMonitor.logError(activityId, message);
-		}
+		const message = errorMessage(err);
+		if (isAbortError(err)) activityMonitor.logComplete(activityId, 0);
+		else activityMonitor.logError(activityId, message);
 		return { url, title: "", content: "", error: message };
 	} finally {
 		clearTimeout(timeoutId);

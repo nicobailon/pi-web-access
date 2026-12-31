@@ -76,16 +76,13 @@ function contextFor(id) {
 const sentThinking = () => requests.map(body => [body.thinking?.type, body.output_config?.effort]);
 const ask = ctx => answerFromPage({ question: "Q?", pageText: "Content", sourceUrl: "https://example.com" }, ctx);
 
-test("answer mode retries with adaptive thinking when the model refuses to disable it", async () => {
-	const result = await ask(contextFor("required-model"));
-	assert.equal(result.text, "Answer.");
-	assert.deepEqual(sentThinking(), [["disabled", undefined], ["adaptive", "low"]]);
-});
-
-test("answer mode retries when the refusal does not mention adaptive thinking", async () => {
-	await ask(contextFor("between-model"));
-	assert.deepEqual(sentThinking(), [["disabled", undefined], ["adaptive", "low"]]);
-});
+// between-model's refusal does not mention adaptive thinking.
+for (const id of ["required-model", "between-model"]) {
+	test(`answer mode retries with adaptive thinking when ${id} refuses to disable it`, async () => {
+		assert.equal((await ask(contextFor(id))).text, "Answer.");
+		assert.deepEqual(sentThinking(), [["disabled", undefined], ["adaptive", "low"]]);
+	});
+}
 
 test("answer mode does not retry a 400 about something else", async () => {
 	await assert.rejects(ask(contextFor("broken-model")), /prompt is too long/);

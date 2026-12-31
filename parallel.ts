@@ -71,10 +71,6 @@ function loadConfig(): WebSearchConfig {
 	}
 }
 
-export function clearParallelConfigCache(): void {
-	cachedConfig = null;
-}
-
 function normalizeApiKey(value: unknown): string | null {
 	if (typeof value !== "string") return null;
 	const normalized = value.trim();
@@ -104,7 +100,7 @@ export async function resolveParallelApiKey(signal?: AbortSignal): Promise<strin
 	return null;
 }
 
-function hasConfiguredApiKey(): boolean {
+export function isParallelAvailable(): boolean {
 	const configKey = normalizeApiKey(loadConfig().parallelApiKey);
 	if (configKey?.startsWith("$") || configKey?.startsWith("!")) {
 		return hasCredentialSource({
@@ -128,14 +124,6 @@ async function getApiKey(signal?: AbortSignal): Promise<string> {
 		);
 	}
 	return key;
-}
-
-export function hasParallelApiKey(): boolean {
-	return hasConfiguredApiKey();
-}
-
-export function isParallelAvailable(): boolean {
-	return hasParallelApiKey();
 }
 
 function requestSignal(signal?: AbortSignal): AbortSignal {

@@ -9,26 +9,23 @@ import { test } from "node:test";
 const moduleUrl = new URL("../chrome-cookies.ts", import.meta.url).href;
 const python = process.platform === "win32" ? null : "python3";
 
+const BASE_DIRS = {
+	darwin: {
+		Brave: "Library/Application Support/BraveSoftware/Brave-Browser",
+		Helium: "Library/Application Support/net.imput.helium",
+		Ardia: "Library/Application Support/com.ardia.browser/Chromium",
+		Arc: "Library/Application Support/Arc/User Data",
+		Chrome: "Library/Application Support/Google/Chrome",
+	},
+	win32: { Edge: "AppData/Local/Microsoft/Edge/User Data", Chrome: "AppData/Local/Google/Chrome/User Data" },
+	linux: { Chromium: ".config/chromium", Helium: ".config/net.imput.helium", Chrome: ".config/google-chrome" },
+};
+
 function createFixture(home, profile, rows = [], options = {}) {
 	if (!python) return;
 	const { browser = "Chrome", targetPlatform = process.platform, networkCookies = targetPlatform === "win32" } = options;
-	const base = targetPlatform === "darwin"
-		? browser === "Brave"
-			? join(home, "Library", "Application Support", "BraveSoftware", "Brave-Browser")
-			: browser === "Helium"
-				? join(home, "Library", "Application Support", "net.imput.helium")
-				: browser === "Ardia"
-					? join(home, "Library", "Application Support", "com.ardia.browser", "Chromium")
-					: browser === "Arc"
-					? join(home, "Library", "Application Support", "Arc", "User Data")
-					: join(home, "Library", "Application Support", "Google", "Chrome")
-		: targetPlatform === "win32"
-			? browser === "Edge"
-				? join(home, "AppData", "Local", "Microsoft", "Edge", "User Data")
-				: join(home, "AppData", "Local", "Google", "Chrome", "User Data")
-		: browser === "Chromium"
-			? join(home, ".config", "chromium")
-			: browser === "Helium" ? join(home, ".config", "net.imput.helium") : join(home, ".config", "google-chrome");
+	const dirs = BASE_DIRS[targetPlatform] ?? BASE_DIRS.linux;
+	const base = join(home, dirs[browser] ?? dirs.Chrome);
 	const dbPath = networkCookies ? join(base, profile, "Network", "Cookies") : join(base, profile, "Cookies");
 	mkdirSync(dirname(dbPath), { recursive: true });
 	execFileSync(python, ["-c", `

@@ -91,7 +91,7 @@ test("an Exa MCP reply without results is reported with what Exa sent", () => {
 });
 
 test("search routing moves past a rate-limited or unreadable Exa MCP reply on quota or invalid-response", () => {
-	for (const [body, kind] of [[rateLimitedBody, "quota"], [unreadableBody, "invalid-response"]]) {
+	for (const [body, kind] of [[rateLimitedBody, "quota"], [[tooManyRequests(3600)], "quota"], [unreadableBody, "invalid-response"]]) {
 		const { response } = exaSearch(body, { config: { searchRouting: { providers: ["exa", "brave"], fallbackOn: [kind] } } });
 		assert.equal(response?.provider, "brave", kind);
 	}
@@ -108,20 +108,12 @@ test("an Exa MCP reply with zero results is an empty result, not an error", () =
 	assert.deepEqual({ provider: response.provider, results: response.results }, { provider: "exa", results: [] });
 });
 
-test("a keyless Exa search refused by the per-second limit waits as asked and is sent again", () => {
-	const found = mcpBody("Title: Exa\nURL: https://exa.ai/\nText: found");
-	const ok = { status: 200, body: found, headers: { "content-type": "text/event-stream" } };
-	const { response, calls } = exaSearch([tooManyRequests(0), tooManyRequests(0), ok]);
+test("a keyless Exa search refused by the per-second limit is sent again, twice at most, after the wait Exa asked for", () => {
+	const ok = { status: 200, body: mcpBody("Title: Exa\nURL: https://exa.ai/\nText: found"), headers: { "content-type": "text/event-stream" } };
+	const { response, calls, callTimes } = exaSearch([tooManyRequests(1), tooManyRequests(0), ok]);
 	assert.equal(response.provider, "exa");
 	assert.equal(response.results[0].url, "https://exa.ai/");
 	assert.deepEqual(calls, ["web_search_exa", "web_search_exa", "web_search_exa"]);
-});
-
-test("a keyless Exa search is sent again only after the wait Exa asked for", () => {
-	const ok = { status: 200, body: mcpBody("Title: Exa\nURL: https://exa.ai/\nText: found"), headers: { "content-type": "text/event-stream" } };
-	const { response, callTimes } = exaSearch([tooManyRequests(1), ok]);
-	assert.equal(response.provider, "exa");
-	assert.equal(callTimes.length, 2);
 	const waited = callTimes[1] - callTimes[0];
 	assert.ok(waited >= 1000, `waited ${waited} ms`);
 });
@@ -160,9 +152,4 @@ test("a rate-limited filtered Exa MCP search is not sent again as an unfiltered 
 		assert.match(error, ownKeyHint);
 		assert.deepEqual(calls, ["web_search_advanced_exa"]);
 	}
-});
-
-test("search routing moves past an Exa MCP 429 on quota", () => {
-	const { response } = exaSearch([tooManyRequests(3600)], { config: { searchRouting: { providers: ["exa", "brave"], fallbackOn: ["quota"] } } });
-	assert.equal(response?.provider, "brave");
 });

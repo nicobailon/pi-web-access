@@ -6,7 +6,7 @@ import type { SearchOptions, SearchResponse } from "./perplexity.ts";
 import { formatSearchResultsAsAnswer } from "./search-answer-formatting.ts";
 import { normalizeSearchResultCount } from "./search-result-count-normalization.ts";
 import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
-import { getWebSearchConfigPath, resolveProviderApiUrl, fetchWithCredentialRedirects, recencyCutoff } from "./utils.ts";
+import { getWebSearchConfigPath, isRecord, resolveProviderApiUrl, fetchWithCredentialRedirects, recencyCutoff } from "./utils.ts";
 
 const VALYU_SEARCH_URL = "https://api.valyu.ai/v1/search";
 const CONFIG_PATH = getWebSearchConfigPath();
@@ -100,11 +100,10 @@ function invalidResponse(message: string): Error {
 }
 
 function parseResponse(value: unknown): ValyuResult[] {
-	if (!value || typeof value !== "object" || Array.isArray(value)) throw invalidResponse("expected an object envelope");
-	const envelope = value as Record<string, unknown>;
-	if (envelope.success !== true) throw invalidResponse("expected success true");
-	if (!Array.isArray(envelope.results)) throw invalidResponse("expected results array");
-	return envelope.results as ValyuResult[];
+	if (!isRecord(value)) throw invalidResponse("expected an object envelope");
+	if (value.success !== true) throw invalidResponse("expected success true");
+	if (!Array.isArray(value.results)) throw invalidResponse("expected results array");
+	return value.results as ValyuResult[];
 }
 
 export function isValyuAvailable(): boolean {

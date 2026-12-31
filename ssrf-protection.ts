@@ -1,7 +1,7 @@
 import { lookup as dnsLookup } from "node:dns/promises";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import net from "node:net";
-import { getActiveProxy, getWebSearchConfigPath, hasScopedProxyDecision, isProxyBypassedUrl, loadConfiguredProxy, normalizeProxyUrl, parseCurlCommand } from "./utils.ts";
+import { getActiveProxy, getWebSearchConfigPath, hasScopedProxyDecision, isProxyBypassedUrl, isRecord, loadConfiguredProxy, normalizeProxyUrl, parseCurlCommand } from "./utils.ts";
 
 const DEFAULT_MAX_REDIRECTS = 5;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
@@ -47,9 +47,7 @@ function loadConfigRoot(): Record<string, unknown> | null {
 		throw new Error(`Failed to parse ${WEB_SEARCH_CONFIG_PATH}: ${message}`);
 	}
 
-	const value = parsed && typeof parsed === "object" && !Array.isArray(parsed)
-		? parsed as Record<string, unknown>
-		: null;
+	const value = isRecord(parsed) ? parsed : null;
 	cachedConfigRoot = { signature, value };
 	return value;
 }
@@ -69,14 +67,10 @@ const DEFAULT_DOMAIN_POLICY: DomainPolicy = { allow: [], deny: [] };
 export type RedirectPolicy = "same-origin";
 
 function loadFetchContentConfig(): Record<string, unknown> | undefined {
-	const parsed = loadConfigRoot();
-	if (!parsed) return undefined;
-	const fetchContent = parsed.fetchContent;
+	const fetchContent = loadConfigRoot()?.fetchContent;
 	if (fetchContent === undefined || fetchContent === null) return undefined;
-	if (typeof fetchContent !== "object" || Array.isArray(fetchContent)) {
-		throw new Error(`fetchContent in ${WEB_SEARCH_CONFIG_PATH} must be an object`);
-	}
-	return fetchContent as Record<string, unknown>;
+	if (!isRecord(fetchContent)) throw new Error(`fetchContent in ${WEB_SEARCH_CONFIG_PATH} must be an object`);
+	return fetchContent;
 }
 
 export function loadFetchContentRedirectPolicy(): RedirectPolicy | undefined {
@@ -148,9 +142,7 @@ function normalizeDomainEntry(entry: string): string | null {
 }
 
 export function loadSsrfConfig(): SsrfConfig {
-	const parsed = loadConfigRoot();
-	if (!parsed) return { allowRanges: [], trustEnvProxy: false };
-	const ssrf = parsed.ssrf;
+	const ssrf = loadConfigRoot()?.ssrf;
 	if (ssrf === undefined || ssrf === null) return { allowRanges: [], trustEnvProxy: false };
 	if (typeof ssrf !== "object" || Array.isArray(ssrf)) {
 		throw new Error(`ssrf in ${WEB_SEARCH_CONFIG_PATH} must be an object`);

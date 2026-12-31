@@ -6,7 +6,7 @@ import type { ExtractedContent } from "./extract.ts";
 import type { SearchOptions, SearchResponse } from "./perplexity.ts";
 import { redactCredential, resolveCredential } from "./credential-source.ts";
 import { applyDomainFilter } from "./domain-filter-normalization.ts";
-import { getWebSearchConfigPath, resolveProviderApiUrl, fetchWithCredentialRedirects } from "./utils.ts";
+import { getWebSearchConfigPath, isRecord, resolveProviderApiUrl, fetchWithCredentialRedirects } from "./utils.ts";
 
 const ANYSEARCH_API_URL = "https://api.anysearch.com/v1/search";
 // AnySearch caps max_results at 10; asking for more returns 10 silently.
@@ -30,14 +30,6 @@ interface AnySearchSearchOptions extends SearchOptions {
 	includeContent?: boolean;
 }
 
-interface AnySearchResponse {
-	code: 0;
-	data: {
-		results: AnySearchResult[];
-		metadata: Record<string, unknown>;
-	};
-}
-
 let cachedConfig: WebSearchConfig | null = null;
 
 function loadConfig(): WebSearchConfig {
@@ -55,9 +47,7 @@ function loadConfig(): WebSearchConfig {
 		const message = err instanceof Error ? err.message : String(err);
 		throw new Error(`Failed to parse ${CONFIG_PATH}: ${message}`);
 	}
-	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-		throw new Error(`Invalid config in ${CONFIG_PATH}: expected a JSON object`);
-	}
+	if (!isRecord(parsed)) throw new Error(`Invalid config in ${CONFIG_PATH}: expected a JSON object`);
 	cachedConfig = parsed as WebSearchConfig;
 	return cachedConfig;
 }
@@ -79,27 +69,17 @@ function invalidResponse(message: string): Error {
 	return new Error(`AnySearch API returned invalid response: ${message}`);
 }
 
-function parseResponse(value: unknown): AnySearchResponse {
-	if (!value || typeof value !== "object" || Array.isArray(value)) {
-		throw invalidResponse("expected an object envelope");
-	}
-	const envelope = value as Record<string, unknown>;
-	if (envelope.code !== 0) throw invalidResponse("expected code 0");
-	if (!envelope.data || typeof envelope.data !== "object" || Array.isArray(envelope.data)) {
-		throw invalidResponse("expected data object");
-	}
-	const data = envelope.data as Record<string, unknown>;
+function parseResponse(value: unknown): AnySearchResult[] {
+	if (!isRecord(value)) throw invalidResponse("expected an object envelope");
+	if (value.code !== 0) throw invalidResponse("expected code 0");
+	const { data } = value;
+	if (!isRecord(data)) throw invalidResponse("expected data object");
 	if (!Array.isArray(data.results)) throw invalidResponse("expected data.results array");
-	if (!data.metadata || typeof data.metadata !== "object" || Array.isArray(data.metadata)) {
-		throw invalidResponse("expected data.metadata object");
-	}
+	if (!isRecord(data.metadata)) throw invalidResponse("expected data.metadata object");
 
 	const results: AnySearchResult[] = [];
-	for (const [index, value] of data.results.entries()) {
-		if (!value || typeof value !== "object" || Array.isArray(value)) {
-			throw invalidResponse(`expected data.results[${index}] object`);
-		}
-		const result = value as Record<string, unknown>;
+	for (const [index, result] of data.results.entries()) {
+		if (!isRecord(result)) throw invalidResponse(`expected data.results[${index}] object`);
 		const { title, url, snippet, content } = result;
 		if (typeof title !== "string") throw invalidResponse(`expected data.results[${index}].title string`);
 		if (typeof url !== "string") throw invalidResponse(`expected data.results[${index}].url string`);
@@ -113,7 +93,7 @@ function parseResponse(value: unknown): AnySearchResponse {
 		results.push({ title, url, snippet: typeof snippet === "string" ? snippet : "", content: typeof content === "string" ? content : "" });
 	}
 
-	return { code: 0, data: { results, metadata: data.metadata as Record<string, unknown> } };
+	return results;
 }
 
 export function isAnySearchAvailable(): boolean {
@@ -164,16 +144,16 @@ export async function searchWithAnySearch(query: string, options: AnySearchSearc
 		throw new Error(`AnySearch API returned invalid JSON: ${errorMessage(err)}`);
 	}
 
-	let data: AnySearchResponse;
+	let parsed: AnySearchResult[];
 	try {
-		data = parseResponse(rawData);
+		parsed = parseResponse(rawData);
 	} catch (err) {
 		activityMonitor.logComplete(activityId, response.status);
 		throw err;
 	}
 
 	activityMonitor.logComplete(activityId, response.status);
-	const filtered = applyDomainFilter(data.data.results, options.domainFilter).slice(0, numResults);
+	const filtered = applyDomainFilter(parsed, options.domainFilter).slice(0, numResults);
 	const results = filtered.map((result) => ({
 		title: result.title,
 		url: result.url,

@@ -6,7 +6,7 @@ import { awaitWithAbort } from "./abortable.ts";
 import { normalizeDomain } from "./domain-filter-normalization.ts";
 import type { SearchOptions, SearchResponse, SearchResult } from "./perplexity.ts";
 import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
-import { fetchWithCredentialRedirects, getWebSearchConfigPath, recencyOffsetDays } from "./utils.ts";
+import { fetchWithCredentialRedirects, getWebSearchConfigPath, isRecord, RECENCY_OFFSET_DAYS } from "./utils.ts";
 
 const OPENAI_RESPONSES_URL = "https://api.openai.com/v1/responses";
 const CODEX_RESPONSES_URL = "https://chatgpt.com/backend-api/codex/responses";
@@ -16,11 +16,9 @@ const SEARCH_TIMEOUT_MS = 60_000;
 // The selected model runs the server-side web_search call and writes the cited summary.
 // Prefer the newest general-purpose Luna before suffixed variants such as -healthcare;
 // gateways such as OpenRouter list it as openai/gpt-6-luna next to openai/gpt-6-luna:batch.
-// Then try the newest bare mainline id, then any other versioned GPT id
-// (gateway providers such as opencode-go list only suffixed GPT
-// ids next to non-OpenAI models; unversioned ids such as gpt-oss-* are skipped); price
-// tiers ("pro"/"ultra" id segments) are excluded, and the numeric-aware sort keeps
-// e.g. gpt-5.10 ahead of gpt-5.9.
+// Then try the newest bare mainline id, then any other versioned GPT id (gateways such as
+// opencode-go list only suffixed GPT ids next to non-OpenAI models; unversioned ids such as
+// gpt-oss-* are skipped).
 const EXCLUDED_MODEL_SEGMENTS = new Set(["pro", "ultra"]);
 const MODEL_PREFERENCE = [
 	(id: string) => /(?:^|\/)gpt-\d+(?:\.\d+)?-luna$/.test(id),
@@ -370,7 +368,7 @@ async function resolvePiAuth(ctx: ExtensionContext, responsesUrl: string, provid
 	return undefined;
 }
 
-export async function resolveOpenAIAuth(ctx?: ExtensionContext, signal?: AbortSignal, model?: string): Promise<OpenAIAuth | undefined> {
+async function resolveOpenAIAuth(ctx?: ExtensionContext, signal?: AbortSignal, model?: string): Promise<OpenAIAuth | undefined> {
 	const config = loadConfig();
 	const responsesUrl = resolveConfiguredResponsesUrl(config.openaiResponsesUrl);
 	const useProviderBaseUrl = resolveUseProviderBaseUrl(config);
@@ -384,12 +382,6 @@ export async function resolveOpenAIAuth(ctx?: ExtensionContext, signal?: AbortSi
 		throw new CustomOpenAIBaseUrlError("OpenAI search configuration: openaiUseProviderBaseUrl requires selected Pi provider credentials and a baseUrl; set openaiResponsesUrl for standalone API keys");
 	}
 
-	const hasSource = hasCredentialSource({
-		provider: "OpenAI",
-		configuredValue: config.openaiApiKey,
-		environmentValue: process.env.OPENAI_API_KEY,
-	});
-	if (!hasSource) return undefined;
 	const apiKey = await resolveCredential({
 		provider: "OpenAI",
 		configuredValue: config.openaiApiKey,
@@ -429,7 +421,7 @@ async function resolveCurrentModelAuth(ctx: ExtensionContext, signal?: AbortSign
 		return { provider: "openai", apiKey: "", model: model.id, headers: {}, responsesUrl: "", piProvider: { registry: ctx.modelRegistry, model } };
 	}
 	const resolved = await ctx.modelRegistry.getApiKeyAndHeaders(model);
-	if (signal?.aborted) signal.throwIfAborted();
+	signal?.throwIfAborted();
 	if (!resolved.ok) throw new Error(`OpenAI current model authentication failed: ${resolved.error}`);
 	if (!resolved.apiKey) throw new Error("OpenAI current model authentication failed: API key unavailable");
 	// Resolve the destination together with credentials; auth may override baseUrl.
@@ -519,11 +511,9 @@ async function parseOpenAIResponse(response: Response): Promise<ParsedOpenAIResp
 		if (!data || data === "[DONE]") continue;
 		try {
 			const parsed = JSON.parse(data) as Record<string, unknown>;
-			// The API can fail mid-stream with HTTP 200: a terminal `error` event and
-			// `response.failed` carry the real error (e.g. quota exhaustion), while no
-			// output items or completed response ever arrive. Surface it faithfully.
-			// `error` events are terminal in the Responses API, so a captured stream
-			// error deliberately takes precedence over any output parsed afterwards.
+			// The API can fail mid-stream with HTTP 200: an `error` event or `response.failed` carries
+			// the real error (e.g. quota exhaustion) and no output arrives. `error` events are terminal
+			// in the Responses API, so one wins over any output parsed afterwards.
 			if (parsed.type === "error") {
 				const err = parsed.error;
 				streamError ??= err && typeof err === "object"
@@ -544,8 +534,7 @@ async function parseOpenAIResponse(response: Response): Promise<ParsedOpenAIResp
 				// A failed response can carry `error: null`; never let its partial
 				// output pass for a successful search.
 				if (parsed.type === "response.failed") {
-					// Wording keeps "invalid response" so provider routing classifies
-					// this the same as the old "no web_search_call" outcome.
+					// "invalid response" makes provider routing treat this as a broken reply.
 					streamError ??= { message: "response stream failed with no error payload (invalid response)" };
 				}
 			}
@@ -647,10 +636,13 @@ function extractSearchResults(output: unknown[], numResults: number | undefined)
 		}
 	}
 
-	if (typeof numResults === "number" && Number.isFinite(numResults) && numResults > 0) {
-		return results.slice(0, Math.min(Math.floor(numResults), 20));
-	}
-	return results;
+	return limitResults(results, numResults);
+}
+
+function limitResults(results: SearchResult[], numResults: number | undefined): SearchResult[] {
+	return typeof numResults === "number" && Number.isFinite(numResults) && numResults > 0
+		? results.slice(0, Math.min(Math.floor(numResults), 20))
+		: results;
 }
 
 function extractAnswer(output: unknown[]): string {
@@ -698,7 +690,7 @@ function buildAlphaSearchBody(query: string, options: SearchOptions, model: stri
 		commands: {
 			search_query: [{
 				q: query,
-				...(options.recencyFilter ? { recency: recencyOffsetDays(options.recencyFilter) } : {}),
+				...(options.recencyFilter ? { recency: RECENCY_OFFSET_DAYS[options.recencyFilter] } : {}),
 				...(filters?.allowedDomains ? { domains: filters.allowedDomains } : {}),
 			}],
 		},
@@ -725,14 +717,11 @@ async function parseAlphaSearchResponse(response: Response, numResults = 5): Pro
 	} catch {
 		throw new Error("OpenAI alpha/search returned invalid JSON");
 	}
-	if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-		throw new Error("OpenAI alpha/search returned an invalid response");
-	}
-	const record = payload as Record<string, unknown>;
-	const answer = typeof record.output === "string" ? record.output.trim() : "";
+	if (!isRecord(payload)) throw new Error("OpenAI alpha/search returned an invalid response");
+	const answer = typeof payload.output === "string" ? payload.output.trim() : "";
 	const results: SearchResult[] = [];
 	const seen = new Set<string>();
-	for (const item of Array.isArray(record.results) ? record.results : []) {
+	for (const item of Array.isArray(payload.results) ? payload.results : []) {
 		if (!item || typeof item !== "object" || item.type !== "text_result" || typeof item.url !== "string") continue;
 		try {
 			const url = new URL(item.url);
@@ -745,12 +734,7 @@ async function parseAlphaSearchResponse(response: Response, numResults = 5): Pro
 	if (!answer && results.length === 0) {
 		throw new Error("OpenAI alpha/search returned no parseable results or plaintext output");
 	}
-	return {
-		answer,
-		results: typeof numResults === "number" && Number.isFinite(numResults) && numResults > 0
-			? results.slice(0, Math.min(Math.floor(numResults), 20))
-			: results,
-	};
+	return { answer, results: limitResults(results, numResults) };
 }
 
 function toSearchResponse(parsed: ParsedOpenAIResponse, numResults: number | undefined): SearchResponse {
@@ -762,6 +746,18 @@ function toSearchResponse(parsed: ParsedOpenAIResponse, numResults: number | und
 		throw new Error("OpenAI web_search returned no answer or sources");
 	}
 	return { answer, results };
+}
+
+/** The Responses fields that make the model run the hosted search; both request paths send the same ones. */
+function hostedSearchFields(options: SearchOptions) {
+	return {
+		tools: [buildWebSearchTool(options)],
+		include: ["web_search_call.action.sources"],
+		store: false,
+		stream: true,
+		tool_choice: "required" as const,
+		parallel_tool_calls: true,
+	};
 }
 
 // The provider sends the request with its own credential. onPayload adds the hosted tool, and the
@@ -792,23 +788,14 @@ async function runViaPiProvider(
 			onPayload: (payload) => ({
 				...(payload as Record<string, unknown>),
 				instructions,
-				tools: [buildWebSearchTool(options)],
-				include: ["web_search_call.action.sources"],
-				store: false,
-				stream: true,
-				tool_choice: "required",
-				parallel_tool_calls: true,
+				...hostedSearchFields(options),
 			}),
 			onResponse: (response) => { status = response.status; },
 			onProviderStreamEvent: (event) => { events.push(event); },
 		});
-		let message: Awaited<ReturnType<typeof stream.result>>;
-		try {
-			// A provider that ignores the signal must not hold the search past its deadline.
-			message = await awaitWithAbort(stream.result(), signal);
-		} catch (err) {
-			throw signal.aborted ? abortError() : err;
-		}
+		// A provider that ignores the signal must not hold the search past its deadline.
+		const message = await awaitWithAbort(stream.result(), signal)
+			.catch((err: unknown) => { throw signal.aborted ? abortError() : err; });
 		if (message.stopReason === "aborted") throw abortError();
 		if (status >= 400) throw new Error(`OpenAI API error ${status}: ${(message.errorMessage ?? "").slice(0, 300)}`);
 		const sse = () => new Response(events.map((event) => `data: ${JSON.stringify(event)}`).join("\n"));
@@ -854,12 +841,7 @@ async function runOpenAISearch(
 		model: auth.model,
 		instructions: buildInstructions(options),
 		input: [{ role: "user", content: [{ type: "input_text", text: query }] }],
-		tools: [buildWebSearchTool(options)],
-		include: ["web_search_call.action.sources"],
-		store: false,
-		stream: true,
-		tool_choice: "required" as const,
-		parallel_tool_calls: true,
+		...hostedSearchFields(options),
 	};
 	const activityId = activityMonitor.logStart({ type: "api", query });
 	const headers: Record<string, string> = {
@@ -907,12 +889,9 @@ async function runOpenAISearch(
 			throw new ErrorType(`OpenAI ${useAlphaSearch ? "alpha/search " : ""}API error ${response.status}: ${errorText.slice(0, 300)}`);
 		}
 
-		if (useAlphaSearch) {
-			const result = await parseAlphaSearchResponse(response, options.numResults);
-			activityMonitor.logComplete(activityId, response.status);
-			return result;
-		}
-		const result = toSearchResponse(await parseOpenAIResponse(response), options.numResults);
+		const result = useAlphaSearch
+			? await parseAlphaSearchResponse(response, options.numResults)
+			: toSearchResponse(await parseOpenAIResponse(response), options.numResults);
 		activityMonitor.logComplete(activityId, response.status);
 		return result;
 	} catch (err) {

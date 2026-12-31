@@ -9,7 +9,6 @@ const expected = {
 	"body-elapsed": "deadline",
 	"import-timer": "content",
 	"import-elapsed": "content",
-	"html-processing": "content",
 	"image-processing": "content",
 	"caller-abort": "Aborted",
 };
@@ -20,11 +19,6 @@ for (const [scenario, outcome] of Object.entries(expected)) {
 				if (s === "linkedom") {
 					const real = await next(s, c);
 					const source = 'export * from ' + JSON.stringify(real.url) + '; globalThis.paused(); await globalThis.gate;';
-					return { url: "data:text/javascript," + encodeURIComponent(source), shortCircuit: true };
-				}
-				if (s === "turndown") {
-					const real = await next(s, c);
-					const source = 'import Real from ' + JSON.stringify(real.url) + '; export default class extends Real { turndown(html) { const result = super.turndown(html); globalThis.processing(); return result; } }';
 					return { url: "data:text/javascript," + encodeURIComponent(source), shortCircuit: true };
 				}
 				if (s === "@earendil-works/pi-coding-agent") {

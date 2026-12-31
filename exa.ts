@@ -219,17 +219,9 @@ function buildAnswerFromSearchResults(results: ExaSearchResponse["results"]): st
 
 function mapResults(results: ExaSearchResponse["results"]): SearchResponse["results"] {
 	if (!Array.isArray(results)) return [];
-	const mapped: SearchResponse["results"] = [];
-	for (let i = 0; i < results.length; i++) {
-		const item = results[i];
-		if (!item?.url) continue;
-		mapped.push({
-			title: item.title || fallbackSourceLabel(item.url, i),
-			url: item.url,
-			snippet: "",
-		});
-	}
-	return mapped;
+	return results.flatMap((item, i) => item?.url
+		? [{ title: item.title || fallbackSourceLabel(item.url, i), url: item.url, snippet: "" }]
+		: []);
 }
 
 function mapInlineContent(results: ExaSearchResponse["results"]): ExtractedContent[] {
@@ -256,7 +248,7 @@ class ExaMcpRateLimitError extends Error {
 	}
 }
 
-export async function callExaMcp(
+async function callExaMcp(
 	toolName: string,
 	args: Record<string, unknown>,
 	signal?: AbortSignal,
@@ -309,12 +301,9 @@ export async function callExaMcp(
 	}
 
 	const body = await response.text();
-	const dataLines = body.split("\n").filter(line => line.startsWith("data:"));
-
+	const payloads = body.split("\n").filter(line => line.startsWith("data:")).map(line => line.slice(5).trim());
 	let parsed: ExaMcpRpcResponse | null = null;
-	for (const line of dataLines) {
-		const payload = line.slice(5).trim();
-		if (!payload) continue;
+	for (const payload of [...payloads, body]) {
 		try {
 			const candidate = JSON.parse(payload) as ExaMcpRpcResponse;
 			if (candidate?.result || candidate?.error) {
@@ -324,20 +313,7 @@ export async function callExaMcp(
 		} catch {
 		}
 	}
-
-	if (!parsed) {
-		try {
-			const candidate = JSON.parse(body) as ExaMcpRpcResponse;
-			if (candidate?.result || candidate?.error) {
-				parsed = candidate;
-			}
-		} catch {
-		}
-	}
-
-	if (!parsed) {
-		throw new Error("Exa MCP returned an empty response");
-	}
+	if (!parsed) throw new Error("Exa MCP returned an empty response");
 
 	if (parsed.error) {
 		const code = typeof parsed.error.code === "number" ? ` ${parsed.error.code}` : "";
@@ -361,9 +337,7 @@ export async function callExaMcp(
 		?.find(item => item.type === "text" && typeof item.text === "string" && item.text.trim().length > 0)
 		?.text;
 
-	if (!text) {
-		throw new Error("Exa MCP returned empty content");
-	}
+	if (!text) throw new Error("Exa MCP returned empty content");
 
 	return text;
 }
@@ -397,7 +371,6 @@ function parseMcpResults(text: string): McpParsedResult[] | null {
 }
 
 function buildAnswerFromMcpResults(results: McpParsedResult[]): string {
-	if (results.length === 0) return "";
 	const parts: string[] = [];
 	for (let i = 0; i < results.length; i++) {
 		const result = results[i];
@@ -417,10 +390,8 @@ function mapMcpInlineContent(results: McpParsedResult[]): ExtractedContent[] {
 
 function buildMcpQuery(query: string, options: ExaSearchOptions): string {
 	const parts = [query];
-	if (options.domainFilter?.length) {
-		for (const d of options.domainFilter) {
-			parts.push(d.startsWith("-") ? `-site:${d.slice(1)}` : `site:${d}`);
-		}
+	for (const d of options.domainFilter ?? []) {
+		parts.push(d.startsWith("-") ? `-site:${d.slice(1)}` : `site:${d}`);
 	}
 	if (options.recencyFilter) {
 		const now = new Date();
@@ -536,9 +507,7 @@ export function hasExaApiKey(): boolean {
 export async function searchWithExa(query: string, options: ExaSearchOptions = {}): Promise<SearchResponse> {
 	const searchType = getSearchType();
 	const apiKey = await getApiKey(options.signal);
-	if (!apiKey) {
-		return searchWithExaMcp(query, options, searchType);
-	}
+	if (!apiKey) return searchWithExaMcp(query, options, searchType);
 	if (options.objective !== undefined && [...options.objective].length > MAX_EXA_OBJECTIVE_LENGTH) {
 		throw new Error(`Exa objective must be ${MAX_EXA_OBJECTIVE_LENGTH} characters or fewer`);
 	}

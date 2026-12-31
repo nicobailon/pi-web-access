@@ -174,11 +174,7 @@ export async function getBrowserCookiesForHosts(
 				recordCookieAttempt(attempts, config, profile, "unsafe-profile");
 				continue;
 			}
-			if (!profilePath) {
-				recordCookieAttempt(attempts, config, profile, "missing-database");
-				continue;
-			}
-			const cookiesPath = cookieDatabasePath(profilePath, config);
+			const cookiesPath = profilePath && cookieDatabasePath(profilePath, config);
 			if (!cookiesPath) {
 				recordCookieAttempt(attempts, config, profile, "missing-database");
 				continue;
@@ -631,33 +627,19 @@ async function runSqliteQuery(dbPath: string, sql: string): Promise<QueryResult>
 		}
 	}
 
-	const cli = await runSqliteCli(dbPath, sql);
+	const cli = await runSqliteCommand("sqlite3", ["-readonly", "-json", dbPath, sql]);
 	if (cli.status === "success") return cli;
 	if (cli.failure === "query") queryFailed = true;
-	const python = await runPythonSqlite(dbPath, sql);
+	const script = "import json,sqlite3,sys\ntry:\n c=sqlite3.connect('file:'+sys.argv[1]+'?mode=ro',uri=True)\n c.row_factory=sqlite3.Row\n print(json.dumps([dict(r) for r in c.execute(sys.argv[2]).fetchall()]))\nexcept Exception:\n sys.exit(1)";
+	const python = await runSqliteCommand("python3", ["-c", script, dbPath, sql]);
 	if (python.status === "success") return python;
 	if (python.failure === "query") queryFailed = true;
 	return { status: "failure", failure: queryFailed ? "query" : "unavailable" };
 }
 
-function runSqliteCli(dbPath: string, sql: string): Promise<QueryResult> {
+function runSqliteCommand(command: string, args: string[]): Promise<QueryResult> {
 	return new Promise((resolve) => {
-		execFile("sqlite3", ["-readonly", "-json", dbPath, sql], { timeout: 5000, maxBuffer: 1024 * 1024 }, (err, stdout) => {
-			if (err) { resolve({ status: "failure", failure: err.code === "ENOENT" ? "unavailable" : "query" }); return; }
-			try {
-				const parsed = JSON.parse(stdout || "[]");
-				resolve(Array.isArray(parsed) ? { status: "success", rows: parsed as SqliteRow[] } : { status: "failure", failure: "query" });
-			} catch {
-				resolve({ status: "failure", failure: "query" });
-			}
-		});
-	});
-}
-
-function runPythonSqlite(dbPath: string, sql: string): Promise<QueryResult> {
-	const script = "import json,sqlite3,sys\ntry:\n c=sqlite3.connect('file:'+sys.argv[1]+'?mode=ro',uri=True)\n c.row_factory=sqlite3.Row\n print(json.dumps([dict(r) for r in c.execute(sys.argv[2]).fetchall()]))\nexcept Exception:\n sys.exit(1)";
-	return new Promise((resolve) => {
-		execFile("python3", ["-c", script, dbPath, sql], { timeout: 5000, maxBuffer: 1024 * 1024 }, (err, stdout) => {
+		execFile(command, args, { timeout: 5000, maxBuffer: 1024 * 1024 }, (err, stdout) => {
 			if (err) { resolve({ status: "failure", failure: err.code === "ENOENT" ? "unavailable" : "query" }); return; }
 			try {
 				const parsed = JSON.parse(stdout || "[]");
@@ -756,10 +738,7 @@ function escapeSqlString(value: string): string {
 
 function domainCookieHosts(host: string): string[] {
 	const parts = host.split(".").filter(Boolean);
-	if (parts.length <= 1) return [];
-	const candidates = new Set<string>();
-	for (let i = 0; i <= parts.length - 2; i++) candidates.add(parts.slice(i).join("."));
-	return [...candidates];
+	return parts.slice(0, -1).map((_, i) => parts.slice(i).join("."));
 }
 
 function copySidecar(srcDb: string, targetDb: string, suffix: string): void {

@@ -4,7 +4,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { existsSync, readFileSync } from "node:fs";
 import { findModelWithProviderRouting, isModelInScope } from "./summary-model-scope.ts";
 import { completeWithRequiredThinking, resolveThinkingLevel } from "./summary-review.ts";
-import { getWebSearchConfigPath } from "./utils.ts";
+import { getWebSearchConfigPath, isRecord } from "./utils.ts";
 import { awaitWithAbort } from "./abortable.ts";
 
 const OUTPUT_TOKENS = 2_000;
@@ -40,12 +40,8 @@ function loadConfiguredAnswerModel(): AnswerModelSelector | undefined {
 		throw new Error(`Failed to parse ${configPath}: ${message}`);
 	}
 
-	const root = raw && typeof raw === "object" && !Array.isArray(raw)
-		? raw as Record<string, unknown>
-		: undefined;
-	const fetchConfig = root?.fetch;
-	if (!fetchConfig || typeof fetchConfig !== "object" || Array.isArray(fetchConfig)) return undefined;
-	const values = fetchConfig as Record<string, unknown>;
+	const values = isRecord(raw) ? raw.fetch : undefined;
+	if (!isRecord(values)) return undefined;
 	const hasProvider = Object.hasOwn(values, "answerProvider");
 	const hasModel = Object.hasOwn(values, "answerModel");
 	if (!hasProvider && !hasModel) return undefined;
@@ -74,11 +70,7 @@ function parseModelSelector(value: string): AnswerModelSelector {
 
 function resolveModel(ctx: ExtensionContext, override?: string, configured?: AnswerModelSelector): Model<Api> {
 	const selector = override ? parseModelSelector(override) : configured;
-	const model = selector
-		? (() => {
-			return findModelWithProviderRouting(ctx.modelRegistry, selector.provider, selector.id);
-		})()
-		: ctx.model;
+	const model = selector ? findModelWithProviderRouting(ctx.modelRegistry, selector.provider, selector.id) : ctx.model;
 	if (!model) {
 		if (override) throw new Error(`Answer model not found: ${override}`);
 		if (configured) {
@@ -95,11 +87,7 @@ function resolveModel(ctx: ExtensionContext, override?: string, configured?: Ans
 
 function responseText(content: unknown): string {
 	if (!Array.isArray(content)) return "";
-	return content.map(part => {
-		if (!part || typeof part !== "object") return "";
-		const value = part as Record<string, unknown>;
-		return typeof value.text === "string" ? value.text : "";
-	}).join("\n").trim();
+	return content.map(part => isRecord(part) && typeof part.text === "string" ? part.text : "").join("\n").trim();
 }
 
 export async function answerFromPage(
@@ -107,8 +95,7 @@ export async function answerFromPage(
 	ctx: ExtensionContext,
 	signal?: AbortSignal,
 ): Promise<PageAnswer> {
-	// Resolve an explicit per-call model first. In particular, do not read a
-	// malformed or partial config when the caller has supplied an override.
+	// With a per-call model, never read the config: it may be malformed or partial.
 	const model = input.model
 		? resolveModel(ctx, input.model)
 		: resolveModel(ctx, undefined, loadConfiguredAnswerModel());
@@ -126,10 +113,7 @@ export async function answerFromPage(
 	const usesRegistryStreamSimple = typeof registry.streamSimple === "function";
 	const usesRegistryComplete = !usesRegistryStreamSimple && typeof registry.complete === "function";
 	if (signal?.aborted) throw new Error("Aborted");
-	const completeFn = usesRegistryStreamSimple
-		? undefined
-		: usesRegistryComplete ? registry.complete!.bind(registry) : (await awaitWithAbort(import("@earendil-works/pi-ai/compat"), signal)).complete;
-	if (signal?.aborted) throw new Error("Aborted");
+	const compat = usesRegistryStreamSimple || usesRegistryComplete ? undefined : await awaitWithAbort(import("@earendil-works/pi-ai/compat"), signal);
 
 	const contextTokens = model.contextWindow > 0 ? model.contextWindow : FALLBACK_CONTEXT_TOKENS;
 	const maximumInputTokens = Math.max(1, Math.min(
@@ -166,10 +150,10 @@ export async function answerFromPage(
 	const response = usesRegistryStreamSimple
 		? await completeWithRequiredThinking(registry, model, context, { ...options, ...(reasoning ? { reasoning } : {}) })
 		: usesRegistryComplete
-			? await completeFn!(model, context, { ...options, ...(reasoning ? { reasoning, reasoningEffort: reasoning } : {}) })
+			? await registry.complete!(model, context, { ...options, ...(reasoning ? { reasoning, reasoningEffort: reasoning } : {}) })
 			: reasoning
-				? await (await awaitWithAbort(import("@earendil-works/pi-ai/compat"), signal)).completeSimple(model, context, { apiKey: auth.apiKey, headers: auth.headers, ...options, reasoning })
-				: await completeFn!(model, context, { apiKey: auth.apiKey, headers: auth.headers, ...options });
+				? await compat!.completeSimple(model, context, { apiKey: auth.apiKey, headers: auth.headers, ...options, reasoning })
+				: await compat!.complete(model, context, { apiKey: auth.apiKey, headers: auth.headers, ...options });
 	if (response.stopReason === "aborted") throw new Error("Aborted");
 	if (response.stopReason === "error") throw new Error(response.errorMessage || "Page answer model failed");
 	const text = responseText(response.content);

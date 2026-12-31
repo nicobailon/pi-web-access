@@ -1,15 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { spawnSync } from "node:child_process";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "node:test";
 import { runToolCall } from "@earendil-works/pi-agent-core";
 
 import initializeExtension from "../index.ts";
 import { parseStringifiedArrays } from "../tool-arguments.ts";
-
-const indexUrl = new URL("../index.ts", import.meta.url).href;
 
 test("JSON-string arrays become arrays; other values are untouched", () => {
 	const args = { provider: '["parallel-mcp"]', queries: '["a", "b"]', domainFilter: "example.com", numResults: 8 };
@@ -23,23 +17,7 @@ test("JSON-string arrays become arrays; other values are untouched", () => {
 	assert.equal(parseStringifiedArrays(unchanged, ["provider"]), unchanged);
 });
 
-test("web_search repairs stringified queries but leaves the provider string for the provider parser", () => {
-	const home = mkdtempSync(join(tmpdir(), "pi-web-access-args-"));
-	const result = spawnSync(process.execPath, ["--input-type=module"], {
-		input: `
-			const tools = [];
-			(await import(${JSON.stringify(indexUrl)})).default({ registerTool(t) { tools.push(t); }, registerCommand() {}, registerShortcut() {}, on() {} });
-			const search = tools.find((t) => t.name === "web_search");
-			console.log(JSON.stringify(search.prepareArguments({ provider: '["parallel-mcp"]', queries: '["q"]' })));
-		`,
-		encoding: "utf8",
-		env: { ...process.env, PI_CODING_AGENT_DIR: home, XDG_CONFIG_HOME: "", HOME: join(home, "home"), USERPROFILE: join(home, "home") },
-	});
-	assert.equal(result.status, 0, result.stderr);
-	assert.deepEqual(JSON.parse(result.stdout.trim().split("\n").pop()), { provider: '["parallel-mcp"]', queries: ["q"] });
-});
-
-test("web_search requires queries, still takes a query string, and names the shape when neither arrives", async () => {
+test("web_search requires queries, repairs a query string or stringified list, and names the shape when neither arrives", async () => {
 	const tools = [];
 	initializeExtension({ registerTool(t) { tools.push(t); }, registerCommand() {}, registerShortcut() {}, on() {} });
 	const search = tools.find((t) => t.name === "web_search");
@@ -53,6 +31,7 @@ test("web_search requires queries, still takes a query string, and names the sha
 	};
 	assert.deepEqual(await call({ query: "pi docs", provider: "exa" }), { isError: false, text: '{"provider":"exa","queries":["pi docs"]}' });
 	assert.deepEqual(await call({ query: '["a", "b"]', queries: [] }), { isError: false, text: '{"queries":["a","b"]}' });
+	assert.deepEqual(await call({ provider: '["parallel-mcp"]', queries: '["q"]' }), { isError: false, text: '{"provider":"[\\"parallel-mcp\\"]","queries":["q"]}' });
 	assert.deepEqual(await call({ provider: "exa", proxy: "" }), {
 		isError: true,
 		text: 'Error: No query provided (received parameters: provider, proxy). Send queries as an array of non-empty strings, e.g. {"queries":["first angle","second angle"]}.',

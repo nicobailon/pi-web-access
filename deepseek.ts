@@ -8,7 +8,7 @@ import { formatSearchResultsAsAnswer } from "./search-answer-formatting.ts";
 import { normalizeSearchResultCount } from "./search-result-count-normalization.ts";
 import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
 import { loadFetchContentDomainPolicy, loadSsrfConfig, validateRemoteUrl } from "./ssrf-protection.ts";
-import { fetchWithCredentialRedirects, getWebSearchConfigPath, recencyCutoff, resolveProviderApiUrl } from "./utils.ts";
+import { fetchWithCredentialRedirects, getWebSearchConfigPath, isRecord, recencyCutoff, resolveProviderApiUrl } from "./utils.ts";
 
 const DEEPSEEK_SEARCH_URL = "https://api.deepseek.com/v1/tools/search";
 const DEEPSEEK_FETCH_URL = "https://api.deepseek.com/v1/tools/fetch";
@@ -218,7 +218,7 @@ function isUnusableDeepSeekPage(title: string, content: string): boolean {
 }
 
 function parseResponse(value: unknown): DeepSeekResult[] {
-	const results = value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>).results : undefined;
+	const results = isRecord(value) ? value.results : undefined;
 	if (!Array.isArray(results)) throw new Error("DeepSeek returned invalid response: expected a results array");
 	return results as DeepSeekResult[];
 }
@@ -370,12 +370,9 @@ export async function extractWithDeepSeek(
 			if (err instanceof Error && err.name === "TimeoutError") throw err;
 			throw new Error(`DeepSeek Fetch returned invalid JSON: ${errorMessage(err)}`);
 		}
-		if (!rawData || typeof rawData !== "object" || Array.isArray(rawData)) {
-			throw new Error("DeepSeek Fetch returned an unexpected response shape");
-		}
-		const page = rawData as { title?: unknown; content?: unknown };
-		const title = typeof page.title === "string" ? page.title.trim() : "";
-		const content = typeof page.content === "string" ? normalizeDeepSeekMarkdown(page.content).trim() : "";
+		if (!isRecord(rawData)) throw new Error("DeepSeek Fetch returned an unexpected response shape");
+		const title = typeof rawData.title === "string" ? rawData.title.trim() : "";
+		const content = typeof rawData.content === "string" ? normalizeDeepSeekMarkdown(rawData.content).trim() : "";
 		if (!content || isUnusableDeepSeekPage(title, content)) {
 			activityMonitor.logComplete(activityId, response.status);
 			return null;

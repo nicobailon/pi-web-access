@@ -6,7 +6,7 @@ import type { ExtractedContent } from "./extract.ts";
 import type { SearchOptions, SearchResponse } from "./perplexity.ts";
 import { formatSearchResultsAsAnswer } from "./search-answer-formatting.ts";
 import { normalizeSearchResultCount } from "./search-result-count-normalization.ts";
-import { fetchWithCredentialRedirects, getWebSearchConfigPath, recencyCutoff, resolveProviderApiUrl } from "./utils.ts";
+import { fetchWithCredentialRedirects, getWebSearchConfigPath, isRecord, recencyCutoff, resolveProviderApiUrl } from "./utils.ts";
 
 const LINKUP_SEARCH_URL = "https://api.linkup.so/v1/search";
 const CONFIG_PATH = getWebSearchConfigPath();
@@ -74,10 +74,8 @@ function text(value: unknown): string {
 }
 
 function parseResponse(value: unknown): LinkupResult[] {
-	if (!value || typeof value !== "object" || Array.isArray(value) || !Array.isArray((value as Record<string, unknown>).results)) {
-		throw new Error("Linkup returned invalid response: expected results array");
-	}
-	return (value as { results: LinkupResult[] }).results;
+	if (!isRecord(value) || !Array.isArray(value.results)) throw new Error("Linkup returned invalid response: expected results array");
+	return value.results as LinkupResult[];
 }
 
 export function isLinkupAvailable(): boolean {
