@@ -50,11 +50,15 @@ for (const [scenario, outcome] of Object.entries(expected)) {
 				const outcome = ${JSON.stringify(outcome)};
 				const image = scenario === "image-processing" || scenario === "caller-abort";
 				const page = '<html><head><title>Article</title></head><body><article><h1>Article</h1><p>' + 'A useful article with enough readable text for successful extraction. '.repeat(30) + '</p></article></body></html>';
+				let bodyController;
 				const body = !scenario.startsWith("body") ? page : new ReadableStream({
-					start(c) { c.enqueue(new TextEncoder().encode(page.slice(0, 40))); },
+					start(c) { bodyController = c; c.enqueue(new TextEncoder().encode(page.slice(0, 40))); },
 					async pull(c) { globalThis.paused(); await globalThis.gate; c.enqueue(new TextEncoder().encode(page.slice(40))); c.close(); },
 				});
-				globalThis.fetch = async () => new Response(image ? "image" : body, { headers: { "content-type": image ? "image/png" : "text/html" } });
+				globalThis.fetch = async (_url, { signal }) => {
+					signal.addEventListener("abort", () => bodyController?.error(signal.reason));
+					return new Response(image ? "image" : body, { headers: { "content-type": image ? "image/png" : "text/html" } });
+				};
 				const { extractContent } = await import(${JSON.stringify(extractUrl)});
 				const started = new Promise(resolve => { globalThis.paused = resolve; });
 				let release;
@@ -71,7 +75,8 @@ for (const [scenario, outcome] of Object.entries(expected)) {
 						await started;
 						if (scenario.endsWith("-timer")) mock.timers.tick(100);
 						if (scenario.endsWith("-elapsed")) mock.timers.setTime(101);
-						release();
+						// body-timer stays stalled: only the deadline aborting the request can end it.
+						if (scenario !== "body-timer") release();
 					}
 					const result = await pending;
 					if (outcome === "content") {
