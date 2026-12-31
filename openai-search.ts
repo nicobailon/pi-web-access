@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { activityMonitor } from "./activity.ts";
+import { awaitWithAbort } from "./abortable.ts";
 import { normalizeDomain } from "./domain-filter-normalization.ts";
 import type { SearchOptions, SearchResponse, SearchResult } from "./perplexity.ts";
 import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
@@ -55,6 +56,13 @@ class CustomOpenAIBaseUrlError extends Error {}
 
 export class OpenAIAlphaSearchUnsupportedError extends Error {}
 
+type CurrentModel = NonNullable<ExtensionContext["model"]>;
+
+interface PiProviderTarget {
+	registry: ExtensionContext["modelRegistry"];
+	model: CurrentModel;
+}
+
 interface OpenAIAuth {
 	provider: string;
 	apiKey: string;
@@ -63,9 +71,9 @@ interface OpenAIAuth {
 	responsesUrl: string;
 	useCodexEndpoint?: boolean;
 	useProviderBaseUrl?: boolean;
+	// Set when the model's provider sends requests itself; its registry key may be only a marker.
+	piProvider?: PiProviderTarget;
 }
-
-type CurrentModel = NonNullable<ExtensionContext["model"]>;
 
 interface CurrentModelSearchTarget {
 	responsesUrl: string;
@@ -293,6 +301,18 @@ function applyOpenCodeDestinationHeaders(headers: HeadersInit, requestUrl: strin
 	return requestHeaders;
 }
 
+// An extension provider with its own request handler (for example one that keeps the real
+// credential out of Pi's registry) must send the search itself. Hosted web_search exists only in
+// the Responses APIs, so a handler for another API keeps the direct request, as do Pi versions
+// without these registry methods.
+function providerOwnsRequest(registry: ExtensionContext["modelRegistry"], model: CurrentModel): boolean {
+	if (!["openai-responses", "openai-codex-responses", "azure-openai-responses"].includes(model.api)) return false;
+	const optional = registry as Partial<Pick<typeof registry, "getRegisteredProviderConfig" | "getRegisteredNativeProvider" | "streamSimple">>;
+	if (typeof optional.streamSimple !== "function" || typeof optional.getRegisteredProviderConfig !== "function") return false;
+	const config = optional.getRegisteredProviderConfig(model.provider);
+	return (!!config?.streamSimple && config.api === model.api) || !!optional.getRegisteredNativeProvider?.(model.provider);
+}
+
 async function resolvePiAuth(ctx: ExtensionContext, responsesUrl: string, providers: readonly string[], modelOverride?: string, hasExplicitResponsesUrl = false, useProviderBaseUrl = false): Promise<OpenAIAuth | undefined> {
 	let models: ReturnType<typeof ctx.modelRegistry.getAll>;
 	let invalidProviderUrlError: CustomOpenAIBaseUrlError | undefined;
@@ -311,6 +331,11 @@ async function resolvePiAuth(ctx: ExtensionContext, responsesUrl: string, provid
 			continue;
 		}
 		if (!resolved.ok || !resolved.apiKey) continue;
+		const model = modelOverride ? models.find((entry) => entry.provider === provider && entry.id === modelOverride) : preferred;
+		if (!hasExplicitResponsesUrl && !useProviderBaseUrl && providerOwnsRequest(ctx.modelRegistry, model ?? preferred)) {
+			if (!model) throw new Error(`OpenAI search model ${provider}/${modelOverride} is not in Pi's model list`);
+			return { provider, apiKey: resolved.apiKey, model: model.id, headers: {}, responsesUrl, piProvider: { registry: ctx.modelRegistry, model } };
+		}
 		// Auth can override the model's base URL. Do not guess Responses/web_search
 		// support from a gateway URL, or pair its credential with the official API.
 		const baseUrl = resolved.baseUrl ?? preferred.baseUrl;
@@ -399,6 +424,9 @@ async function resolveCurrentModelAuth(ctx: ExtensionContext, signal?: AbortSign
 	const model = ctx.model;
 	if (!model || !isCurrentModelHostedSearchEligible(ctx)) {
 		throw new Error("Current model is not eligible for OpenAI or Azure hosted web search");
+	}
+	if (providerOwnsRequest(ctx.modelRegistry, model)) {
+		return { provider: "openai", apiKey: "", model: model.id, headers: {}, responsesUrl: "", piProvider: { registry: ctx.modelRegistry, model } };
 	}
 	const resolved = await ctx.modelRegistry.getApiKeyAndHeaders(model);
 	if (signal?.aborted) signal.throwIfAborted();
@@ -725,6 +753,82 @@ async function parseAlphaSearchResponse(response: Response, numResults = 5): Pro
 	};
 }
 
+function toSearchResponse(parsed: ParsedOpenAIResponse, numResults: number | undefined): SearchResponse {
+	const output = Array.isArray(parsed.payload.output) ? parsed.payload.output : [];
+	if (!parsed.webSearchCallSeen) throw new Error("OpenAI web_search returned no web_search_call");
+	const answer = extractAnswer(output);
+	const results = extractSearchResults(output, numResults);
+	if (!answer && results.length === 0) {
+		throw new Error("OpenAI web_search returned no answer or sources");
+	}
+	return { answer, results };
+}
+
+// The provider sends the request with its own credential. onPayload adds the hosted tool, and the
+// provider's raw stream events are parsed the same way as a direct response.
+async function runViaPiProvider(
+	query: string,
+	options: SearchOptions,
+	target: PiProviderTarget,
+	ctx?: Pick<ExtensionContext, "sessionManager">,
+): Promise<SearchResponse> {
+	const activityId = activityMonitor.logStart({ type: "api", query });
+	const deadline = AbortSignal.timeout(SEARCH_TIMEOUT_MS);
+	const signal = options.signal ? AbortSignal.any([deadline, options.signal]) : deadline;
+	const abortError = () => new Error(options.signal?.aborted ? "Aborted" : `OpenAI request timed out after ${SEARCH_TIMEOUT_MS / 1000}s`);
+	const instructions = buildInstructions(options);
+	const events: unknown[] = [];
+	let status = 0;
+	try {
+		const stream = target.registry.streamSimple(target.model, {
+			systemPrompt: instructions,
+			messages: [{ role: "user", content: query, timestamp: Date.now() }],
+		}, {
+			signal,
+			transport: "sse",
+			maxRetries: 0,
+			cacheRetention: "none",
+			sessionId: ctx?.sessionManager?.getSessionId?.(),
+			onPayload: (payload) => ({
+				...(payload as Record<string, unknown>),
+				instructions,
+				tools: [buildWebSearchTool(options)],
+				include: ["web_search_call.action.sources"],
+				store: false,
+				stream: true,
+				tool_choice: "required",
+				parallel_tool_calls: true,
+			}),
+			onResponse: (response) => { status = response.status; },
+			onProviderStreamEvent: (event) => { events.push(event); },
+		});
+		let message: Awaited<ReturnType<typeof stream.result>>;
+		try {
+			// A provider that ignores the signal must not hold the search past its deadline.
+			message = await awaitWithAbort(stream.result(), signal);
+		} catch (err) {
+			throw signal.aborted ? abortError() : err;
+		}
+		if (message.stopReason === "aborted") throw abortError();
+		if (status >= 400) throw new Error(`OpenAI API error ${status}: ${(message.errorMessage ?? "").slice(0, 300)}`);
+		const sse = () => new Response(events.map((event) => `data: ${JSON.stringify(event)}`).join("\n"));
+		if (message.stopReason === "error") {
+			// A stream that fails after HTTP 200 carries an error event; report it as the direct path does.
+			const streamError = await parseOpenAIResponse(sse()).then(() => undefined, (err: Error) => err);
+			throw streamError?.message.startsWith("OpenAI API stream error") ? streamError : new Error(`OpenAI API request failed: ${message.errorMessage || "unknown error"}`);
+		}
+		if (events.length === 0) throw new Error(`OpenAI web_search returned no web_search_call: provider ${target.model.provider} did not report its stream events`);
+		const result = toSearchResponse(await parseOpenAIResponse(sse()), options.numResults);
+		activityMonitor.logComplete(activityId, status || 200);
+		return result;
+	} catch (err) {
+		const message = err instanceof Error ? err.message : String(err);
+		if (message.toLowerCase().includes("abort")) activityMonitor.logComplete(activityId, 0);
+		else activityMonitor.logError(activityId, message);
+		throw err;
+	}
+}
+
 async function runOpenAISearch(
 	query: string,
 	options: SearchOptions,
@@ -732,6 +836,12 @@ async function runOpenAISearch(
 	ctx?: Pick<ExtensionContext, "sessionManager">,
 ): Promise<SearchResponse> {
 	const useAlphaSearch = isAlphaSearchEnabled();
+	if (auth.piProvider) {
+		if (useAlphaSearch) {
+			throw new OpenAIAlphaSearchUnsupportedError("OpenAI alpha/search is not available through a Pi provider that sends its own requests; disable openaiUseAlphaSearch to use hosted web_search");
+		}
+		return runViaPiProvider(query, options, auth.piProvider, ctx);
+	}
 	const useCodexEndpoint = auth.useCodexEndpoint ?? (auth.provider === "openai-codex" || isCodexJwt(auth.apiKey));
 	const responsesUrl = useCodexEndpoint && !auth.useProviderBaseUrl ? CODEX_RESPONSES_URL : auth.responsesUrl;
 	const isAzure = isAzureResponsesUrl(new URL(responsesUrl));
@@ -802,18 +912,9 @@ async function runOpenAISearch(
 			activityMonitor.logComplete(activityId, response.status);
 			return result;
 		}
-		const parsed = await parseOpenAIResponse(response);
-		const output = Array.isArray(parsed.payload.output) ? parsed.payload.output : [];
-		if (!parsed.webSearchCallSeen) throw new Error("OpenAI web_search returned no web_search_call");
-		const answer = extractAnswer(output);
-		const results = extractSearchResults(output, options.numResults);
-
-		if (!answer && results.length === 0) {
-			throw new Error("OpenAI web_search returned no answer or sources");
-		}
-
+		const result = toSearchResponse(await parseOpenAIResponse(response), options.numResults);
 		activityMonitor.logComplete(activityId, response.status);
-		return { answer, results };
+		return result;
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
 		const redactedMessage = redactCredential(message, auth.apiKey);
