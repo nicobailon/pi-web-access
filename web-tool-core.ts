@@ -248,10 +248,14 @@ export function normalizeQueryList(queryList: unknown[]): string[] {
 
 // Naming the parameters that arrived lets a model see that its query field was
 // dropped (or sent empty) and switch shape, instead of repeating the same call.
-export function noQueryResult(params: object): WebToolResult {
+export function noQueryText(params: object): string {
 	const problem = "query" in params || "queries" in params ? "No usable query" : "No query provided";
+	return `Error: ${problem} (received parameters: ${describeReceivedParams(params)}). Send queries as an array of non-empty strings, e.g. {"queries":["first angle","second angle"]}.`;
+}
+
+export function noQueryResult(params: object): WebToolResult {
 	return {
-		content: [{ type: "text", text: `Error: ${problem} (received parameters: ${describeReceivedParams(params)}). Send queries as an array of non-empty strings, e.g. {"queries":["first angle","second angle"]}.` }],
+		content: [{ type: "text", text: noQueryText(params) }],
 		details: { error: "No query provided" },
 	};
 }
