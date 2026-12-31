@@ -38,15 +38,19 @@ const SENTENCE = "A paragraph of article text, with enough words and commas to b
 
 test("a page nested more than 512 levels deep returns its plain text instead of blocking", () => {
 	const head = `<!doctype html><html><head><title>Deep &amp; narrow</title><script>const template = "<div><div>";</script></head>`;
-	const { chain, rows } = extractPages({
+	const { chain, rows, selfClosing } = extractPages({
 		chain: `${head}<body>${"<div>".repeat(600)}<p>Kept text &amp; more.</p>${"</div>".repeat(600)}</body></html>`,
 		// Unclosed tags in a loop nest every row inside the one before it.
 		rows: `${head}<body>${Array.from({ length: 20_000 }, (_, i) => `<div class="row">Row ${i}`).join("\n")}</body></html>`,
+		// In HTML a slash does not close a div, so this nests too.
+		selfClosing: `${head}<body>${Array.from({ length: 2_000 }, (_, i) => `<div class="r"/>Row ${i}`).join("\n")}</body></html>`,
 	});
-	const error = "Page nests its elements more than 512 levels deep, which would block for minutes, so it was not read as an article; only its plain text was kept";
+	const error = "Page nests its elements more than 512 levels deep, so it was not read as an article; only its plain text was kept";
 	assert.deepEqual({ ...chain, error: chain.error.split("\n")[0] }, { title: "Deep & narrow", content: "Kept text & more.", error });
-	assert.equal(rows.error.split("\n")[0], error);
-	assert.match(rows.content, /^Row 0 Row 1 Row 2 [\s\S]* Row 19999$/);
+	for (const [page, last] of [[rows, 19_999], [selfClosing, 1_999]]) {
+		assert.equal(page.error.split("\n")[0], error);
+		assert.match(page.content, new RegExp(`^Row 0 Row 1 Row 2 [\\s\\S]* Row ${last}$`));
+	}
 });
 
 test("a page as deep as real pages still extracts as an article", () => {
@@ -55,4 +59,12 @@ test("a page as deep as real pages still extracts as an article", () => {
 	});
 	assert.equal(page.error, null);
 	assert.match(page.content, /\[source\]\(https:\/\/example\.com\/source\)/);
+});
+
+test("a long list that leaves out its optional end tags still extracts as an article", () => {
+	// Each item nests in the one before it in linkedom: 1,500 items are about 3,000 levels deep.
+	const items = Array.from({ length: 1_500 }, (_, i) => `<li><p>Item ${i}. ${SENTENCE}`).join("\n");
+	const { page } = extractPages({ page: `<!doctype html><html><head><title>List</title></head><body><ul>${items}</ul></body></html>` });
+	assert.equal(page.error, null);
+	assert.match(page.content, /Item 0\.[\s\S]*Item 1499\./);
 });
