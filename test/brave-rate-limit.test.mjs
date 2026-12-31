@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -267,6 +267,25 @@ test("aborting a rate-limit wait rejects without running the operation", async (
 	controller.abort();
 	await assert.rejects(pending, /Aborted/);
 	assert.equal(ran, false);
+});
+
+test("a Brave search that runs out of time falls back to the next provider", async () => {
+	const home = await mkdtemp(join(tmpdir(), "pi-web-access-brave-timeout-"));
+	await writeFile(join(home, "web-search.json"), JSON.stringify({ searchRouting: { providers: ["brave", "exa"], fallbackOn: ["network"] } }));
+	const child = runChild(`
+		const timeout = AbortSignal.timeout.bind(AbortSignal);
+		AbortSignal.timeout = (ms) => timeout(ms / 300);
+		const alive = setInterval(() => {}, 1000);
+		globalThis.fetch = async (url, init) => String(url).includes("brave.com")
+			? new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason)))
+			: Response.json({ answer: "exa answer", citations: [], results: [] });
+		const { search } = await import(${JSON.stringify(new URL("../gemini-search.ts", import.meta.url).href)});
+		const { provider } = await search("slow");
+		clearInterval(alive);
+		console.log(provider);
+	`, { HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: home, BRAVE_API_KEY: "brave-test-key", EXA_API_KEY: "exa-test-key" });
+	assert.equal(child.status, 0, child.stderr);
+	assert.equal(child.stdout.trim(), "exa");
 });
 
 test("Brave retries at most once", async () => {

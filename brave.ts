@@ -173,11 +173,11 @@ export async function searchWithBrave(
 		if (freshness) params.set("freshness", freshness);
 	}
 
+	const searchDeadline = AbortSignal.timeout(SEARCH_TIMEOUT_MS);
+	const searchSignal = options.signal
+		? AbortSignal.any([searchDeadline, options.signal])
+		: searchDeadline;
 	try {
-		const searchDeadline = AbortSignal.timeout(SEARCH_TIMEOUT_MS);
-		const searchSignal = options.signal
-			? AbortSignal.any([searchDeadline, options.signal])
-			: searchDeadline;
 		const response = await braveRateLimit.run(async () => {
 			for (let attempt = 0; attempt < 2; attempt++) {
 				const current = await fetchWithCredentialRedirects(`${apiUrl}?${params.toString()}`, {
@@ -232,6 +232,12 @@ export async function searchWithBrave(
 
 		return { answer, results };
 	} catch (err) {
+		if (searchDeadline.aborted && !options.signal?.aborted) {
+			// Every wait here ends in a plain "Aborted", which search routing reads as the user cancelling.
+			const timedOut = `Brave Search request timed out after ${SEARCH_TIMEOUT_MS / 1000}s`;
+			activityMonitor.logError(activityId, timedOut);
+			throw new Error(timedOut);
+		}
 		const message = err instanceof Error ? err.message : String(err);
 		const redactedMessage = redactCredential(message, apiKey);
 		if (redactedMessage.toLowerCase().includes("abort")) {
