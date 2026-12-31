@@ -87,6 +87,39 @@ const REMOTE_HOSTED_FETCH_PROVIDERS = new Set<string>(["jina", "tinyfish", "quer
 
 const HEAD_ELEMENTS = new Set(["base", "link", "meta", "noscript", "script", "style", "template", "title"]);
 
+// Chrome's HTML parser stops nesting elements at this depth, and real pages stay far below it: the
+// deepest of 40 measured pages was 60. Readability and Defuddle slow down much faster than the depth
+// grows, and so does linkedom's parser past about 20,000 levels, so a deeper page is never parsed.
+const MAX_ELEMENT_DEPTH = 512;
+// Comments and declarations, raw-text elements with their content (group 1), and tags (groups 2 and 3).
+// Quoted attribute values may hold < and >. No part can match across a < it did not start at, which
+// keeps the scan linear on unclosed tags.
+const HTML_TOKEN = /<!--[\s\S]*?(?:-->|$)|<[!?][^<>]*>|<(script|style|textarea|title|xmp)\b(?:[\s/](?:"[^"]*"|'[^']*'|[^<>"'])*)?>[\s\S]*?(?:<\/\1\s*>|$)|<(\/?)([a-zA-Z][^\s/<>]*)(?:[\s/](?:"[^"]*"|'[^']*'|[^<>"'])*)?>/gi;
+// Elements linkedom's parser (htmlparser2) never nests: void ones, and ones a later tag closes implicitly.
+const UNNESTED_ELEMENTS = new Set([
+	"area", "base", "basefont", "br", "col", "command", "embed", "frame", "hr", "img", "input", "isindex", "keygen",
+	"link", "meta", "param", "source", "track", "wbr", "button", "datalist", "dd", "dt", "head", "li", "optgroup",
+	"option", "p", "rp", "rt", "select", "tbody", "td", "th", "thead", "tr",
+]);
+
+/** Whether the parser would nest the page's elements deeper than MAX_ELEMENT_DEPTH, found without parsing it.
+ * It follows htmlparser2's open-element stack and leaves out the elements that stack does not keep open. */
+function nestsTooDeep(html: string): boolean {
+	const open: string[] = [];
+	for (const [token, , close, tagName] of html.matchAll(HTML_TOKEN)) {
+		if (!tagName) continue;
+		const name = tagName.toLowerCase();
+		if (UNNESTED_ELEMENTS.has(name)) continue;
+		if (close) {
+			const at = open.lastIndexOf(name);
+			if (at !== -1) open.length = at;
+		} else if (!token.endsWith("/>") && open.push(name) > MAX_ELEMENT_DEPTH) {
+			return true;
+		}
+	}
+	return false;
+}
+
 /**
  * Parses a page and adds the html, head and body elements it leaves out. Their
  * tags are optional in HTML, and browsers add them, but linkedom does not: the
@@ -1692,6 +1725,18 @@ async function extractViaHttp(
 				...normal,
 				...markdown,
 				error: "Extracted content appears incomplete" + (normal.error ? `\nBrowser retry failed: ${normal.error}` : ""),
+			};
+		}
+
+		if (nestsTooDeep(text)) {
+			activityMonitor.logComplete(activityId, response.status);
+			// Without its tags the page is flat, and parsing it still decodes the entities and finds the title.
+			const flat = await parsePage(text.replace(HTML_TOKEN, (token, rawName) => rawName?.toLowerCase() === "title" ? token : " "));
+			return {
+				url,
+				title: flat.title?.trim() ?? "",
+				content: (flat.body?.textContent ?? "").replace(/\s+/g, " ").trim(),
+				error: `Page nests its elements more than ${MAX_ELEMENT_DEPTH} levels deep, which would block for minutes, so it was not read as an article; only its plain text was kept`,
 			};
 		}
 
