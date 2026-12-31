@@ -51,7 +51,7 @@ beforeEach(() => {
 		const raw = Buffer.from(init.body);
 		const body = JSON.parse(headers.get("content-encoding") === "zstd" ? zstdDecompressSync(raw).toString() : raw.toString());
 		requests.push({ url: String(url), authorization: headers.get("authorization"), body });
-		if (headers.get("authorization") !== `Bearer ${REAL_TOKEN}`) return new Response('{"detail":"Unauthorized"}', { status: 401 });
+		if (![`Bearer ${REAL_TOKEN}`, "Bearer sk-real"].includes(headers.get("authorization"))) return new Response('{"detail":"Unauthorized"}', { status: 401 });
 		return reply(init);
 	};
 });
@@ -76,6 +76,23 @@ test("the current-model path uses the same provider", async () => {
 test("a reply without a web search call is a failure", async () => {
 	reply = () => sse(answer, completed);
 	await assert.rejects(searchWithOpenAI("q", {}, ctx), /no web_search_call/);
+});
+
+test("a provider that handles only Chat Completions keeps the direct Responses request", async () => {
+	const chatRuntime = await ModelRuntime.create({ authPath: join(agentDir, "chat-auth.json"), modelsPath: null, refreshOnCreate: false });
+	let handled = 0;
+	chatRuntime.registerProvider("openai", {
+		baseUrl: "https://api.openai.com/v1",
+		apiKey: "sk-real",
+		api: "openai-completions",
+		streamSimple: () => { handled += 1; throw new Error("a chat handler can't run hosted search"); },
+		models: [{ id: "gpt-6-luna", name: "Luna", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100_000, maxTokens: 8_000 }],
+	});
+	const result = await searchWithOpenAI("what changed", {}, { ...ctx, modelRegistry: new ModelRegistry(chatRuntime) });
+	assert.equal(handled, 0);
+	assert.deepEqual(requests.map((r) => r.url), ["https://api.openai.com/v1/responses"]);
+	assert.equal(requests[0].authorization, "Bearer sk-real");
+	assert.equal(result.answer, "The answer.");
 });
 
 test("an HTTP error keeps its status for routing", async () => {

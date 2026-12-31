@@ -299,9 +299,11 @@ function applyOpenCodeDestinationHeaders(headers: HeadersInit, requestUrl: strin
 }
 
 // An extension provider with its own request handler (for example one that keeps the real
-// credential out of Pi's registry) must send the search itself. Pi versions without these
-// registry methods keep the direct request.
+// credential out of Pi's registry) must send the search itself. Hosted web_search exists only in
+// the Responses APIs, so a handler for another API keeps the direct request, as do Pi versions
+// without these registry methods.
 function providerOwnsRequest(registry: ExtensionContext["modelRegistry"], model: CurrentModel): boolean {
+	if (!["openai-responses", "openai-codex-responses", "azure-openai-responses"].includes(model.api)) return false;
 	const optional = registry as Partial<Pick<typeof registry, "getRegisteredProviderConfig" | "getRegisteredNativeProvider" | "streamSimple">>;
 	if (typeof optional.streamSimple !== "function" || typeof optional.getRegisteredProviderConfig !== "function") return false;
 	const config = optional.getRegisteredProviderConfig(model.provider);
@@ -326,11 +328,10 @@ async function resolvePiAuth(ctx: ExtensionContext, responsesUrl: string, provid
 			continue;
 		}
 		if (!resolved.ok || !resolved.apiKey) continue;
-		if (!hasExplicitResponsesUrl && !useProviderBaseUrl && providerOwnsRequest(ctx.modelRegistry, preferred)) {
-			const modelId = modelOverride ?? preferred.id;
-			const model = models.find((entry) => entry.provider === provider && entry.id === modelId);
-			if (!model) throw new Error(`OpenAI search model ${provider}/${modelId} is not in Pi's model list`);
-			return { provider, apiKey: resolved.apiKey, model: modelId, headers: {}, responsesUrl, piProvider: { registry: ctx.modelRegistry, model } };
+		const model = modelOverride ? models.find((entry) => entry.provider === provider && entry.id === modelOverride) : preferred;
+		if (!hasExplicitResponsesUrl && !useProviderBaseUrl && providerOwnsRequest(ctx.modelRegistry, model ?? preferred)) {
+			if (!model) throw new Error(`OpenAI search model ${provider}/${modelOverride} is not in Pi's model list`);
+			return { provider, apiKey: resolved.apiKey, model: model.id, headers: {}, responsesUrl, piProvider: { registry: ctx.modelRegistry, model } };
 		}
 		// Auth can override the model's base URL. Do not guess Responses/web_search
 		// support from a gateway URL, or pair its credential with the official API.
