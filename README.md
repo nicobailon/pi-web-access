@@ -185,7 +185,7 @@ Requires Pi v0.37.3+.
 
 ```typescript
 // Search the web
-web_search({ query: "TypeScript best practices 2025" })
+web_search({ queries: ["TypeScript best practices 2025"] })
 
 // Fetch a page
 fetch_content({ url: "https://docs.example.com/guide" })
@@ -207,17 +207,17 @@ fetch_content({ url: "/path/to/recording.mp4", prompt: "What error appears on sc
 Search the web via OpenAI, Brave, Parallel, TinyFish, Searchinfinity, Querit, Tavily, Firecrawl, Jina, Kagi, Bocha, Ollama, AnySearch, Valyu, xAI, Mistral, You.com, keyless Keenable, Ceramic, DeepSeek, Linkup, a 9router gateway, the Cloudflare Web Search API, explicit-only Tabstack Research, self-hosted SearXNG, explicit-only degoog, keyless DuckDuckGo, Exa, Perplexity AI, Gemini, Kimi, or a [custom provider](#custom-search-providers). The default `none` workflow makes no summary-generation model call and opens no curator/browser: it returns bounded raw results, identifies the provider used for each query, and stores the full results for retrieval by responseId. The selected search provider may itself be model-backed.
 
 ```typescript
-web_search({ query: "rust async programming" })
+web_search({ queries: ["rust async programming"] })
 web_search({ queries: ["query 1", "query 2"] })
-web_search({ query: "latest news", numResults: 10, recencyFilter: "week" })
-web_search({ query: "...", domainFilter: ["github.com"] })
-web_search({ query: "...", provider: "openai" })
-web_search({ query: "...", provider: "openai", model: "gpt-6-luna" })
-web_search({ query: "...", provider: "kimi" })
-web_search({ query: "...", provider: "mistral" })
-web_search({ query: "...", provider: "all" })
-web_search({ query: "...", provider: "brave,exa" })
-web_search({ query: "...", includeContent: true })
+web_search({ queries: ["latest news"], numResults: 10, recencyFilter: "week" })
+web_search({ queries: ["..."], domainFilter: ["github.com"] })
+web_search({ queries: ["..."], provider: "openai" })
+web_search({ queries: ["..."], provider: "openai", model: "gpt-6-luna" })
+web_search({ queries: ["..."], provider: "kimi" })
+web_search({ queries: ["..."], provider: "mistral" })
+web_search({ queries: ["..."], provider: "all" })
+web_search({ queries: ["..."], provider: "brave,exa" })
+web_search({ queries: ["..."], includeContent: true })
 web_search({ queries: ["query 1", "query 2"], workflow: "none" })
 web_search({ queries: ["query 1", "query 2"], workflow: "summary-review" })
 web_search({ queries: ["query 1", "query 2"], workflow: "auto-summary" })
@@ -225,7 +225,7 @@ web_search({ queries: ["query 1", "query 2"], workflow: "auto-summary" })
 
 | Parameter | Description |
 | ----------- | ------------- |
-| `query` / `queries` | Single query or batch of queries |
+| `queries` | One or more queries; required. A call with a single `query` string instead still works, and over MCP both are accepted |
 | `objective` | The goal this search serves, in a sentence with enough context to tell what you're after (max 4096 characters). Exa's API uses it to rank results; Parallel (`parallel`, `parallel-mcp`) searches for it with the query as keywords; Keenable ranks results by it (its first 1000 characters). Keyless Exa and other providers ignore it |
 | `numResults` | Results per query (default: 5, max: 20) |
 | `recencyFilter` | `day`, `week`, `month`, or `year` |
@@ -332,7 +332,7 @@ Scripts run by Pi's `codemode` tool (Pi 1.0 or later) get data instead of the te
 With extract mode allowed, each fetched URL also has an `extraction`: `fields` maps each name to `{ status, value, confidence }` (`status` is `"extracted"`, `"uncertain"` with a `guess` instead of a `value`, or `"null"` for not on the page), or `error` says why extraction failed for that page. To search and read a value off the top results:
 
 ```js
-const search = await tools.web_search({ query: "Acme Pro plan price" });
+const search = await tools.web_search({ queries: ["Acme Pro plan price"] });
 const urls = search.queries[0].results.slice(0, 3).map((result) => result.url);
 const page = await tools.fetch_content({ urls, mode: "extract", fields: { pro_monthly: "number: Pro plan price per month" } });
 return page.urls.map(({ url, extraction }) => ({ url, price: extraction?.fields?.pro_monthly }));
@@ -467,6 +467,8 @@ An empty string (`""`) forces a direct connection even when a config-level proxy
 The config-level `proxy` applies only to requests made by this extension's tools. Other traffic in the host process — such as the coding agent's own model API calls — is never routed through it, so a configured proxy that is temporarily down cannot break unrelated requests.
 
 A tool call can override the config-level `proxy` with `""` or another proxy. Set `"lockProxy": true` to make the configured proxy the only route, for example when the proxy injects real API keys and the extension holds placeholders. Then a call that omits `proxy` or passes the same URL uses the configured proxy, and a call that passes `""` or a different proxy fails before any request is sent, with a message telling the caller to omit `proxy`. `lockProxy` without a configured `proxy` fails every call rather than connecting directly. It covers this extension's tools only, not other network access in the process.
+
+Set `proxyCurl` in `web-search.json` to choose the proxy transport's curl command. It accepts an executable name or path, or an array with the executable followed by its arguments. The default is `curl` on `PATH`. Page fetches that already use `fetchContent.curl` continue to use that command.
 
 ```jsonc
 // ~/.pi/agent/web-search.json — global proxy for all tools
