@@ -1461,6 +1461,16 @@ async function extractViaHttp(
 	const controller = new AbortController();
 	const startedAt = Date.now();
 	const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+	// The deadline covers the request and the body read. Work after that is mostly
+	// synchronous, so a timer can't stop it, and discarding a finished result saves nothing.
+	let bodyRead = false;
+	const stopDeadline = () => {
+		clearTimeout(timeoutId);
+		// A body read that blocked the event loop can end after the deadline without the timer firing.
+		if (Date.now() - startedAt >= timeoutMs) controller.abort();
+		controller.signal.throwIfAborted();
+		bodyRead = true;
+	};
 
 	const onAbort = () => controller.abort();
 	signal?.addEventListener("abort", onAbort);
@@ -1558,10 +1568,12 @@ async function extractViaHttp(
 			let text: string;
 			if (isTextContentType(contentType)) {
 				text = await readTextResponseWithLimit(response, maxResponseSize);
+				stopDeadline();
 			} else if (!isPDFContent && mimeType.startsWith("application/")) {
 				// Servers label plain files such as CSV downloads with types like application/x-download;
 				// accept those only when the bytes are valid UTF-8 with no NUL, so binaries stay rejected.
 				const buffer = await readResponseBufferWithLimit(response, maxResponseSize, () => responseSizeLimitError(maxResponseSize));
+				stopDeadline();
 				try {
 					text = new TextDecoder("utf-8", { fatal: true }).decode(buffer);
 				} catch {
@@ -1587,6 +1599,7 @@ async function extractViaHttp(
 			}
 			try {
 				const buffer = await readResponseBufferWithLimit(response, maxResponseSize, () => responseSizeLimitError(maxResponseSize));
+				stopDeadline();
 				const { resizeImage } = await import("@earendil-works/pi-coding-agent");
 				const resized = await resizeImage(new Uint8Array(buffer), mimeType, { maxWidth: 2000, maxHeight: 2000 });
 				activityMonitor.logComplete(activityId, response.status);
@@ -1611,6 +1624,7 @@ async function extractViaHttp(
 		if (isPDFContent && pdfConfig) {
 			try {
 				const buffer = await readPDFResponseBuffer(response, pdfConfig.maxSizeMB);
+				stopDeadline();
 				if (signal?.aborted) return abortedResult(url);
 				const result = await extractPDFToMarkdown(buffer, url, { signal });
 				activityMonitor.logComplete(activityId, response.status);
@@ -1650,6 +1664,7 @@ async function extractViaHttp(
 		}
 
 		const text = await readTextResponseWithLimit(response, maxResponseSize);
+		stopDeadline();
 		const isHTML = contentType.includes("text/html") || contentType.includes("application/xhtml+xml");
 
 		if (isCloudflareChallenge(response, text, isHTML)) {
@@ -1825,11 +1840,10 @@ async function extractViaHttp(
 	} finally {
 		clearTimeout(timeoutId);
 		signal?.removeEventListener("abort", onAbort);
-		// Imports and CPU-bound processing need not observe the fetch signal, and
-		// can finish before an expired timer gets a turn. Guard every exit, with
-		// caller cancellation taking precedence over the internal deadline.
+		// Before the body is in, an expired timer may not have had a turn yet.
+		// Caller cancellation takes precedence over the internal deadline.
 		if (signal?.aborted) return abortedResult(url);
-		if (controller.signal.aborted || Date.now() - startedAt >= timeoutMs) {
+		if (!bodyRead && (controller.signal.aborted || Date.now() - startedAt >= timeoutMs)) {
 			return { url, title: "", content: "", error: "The operation was aborted." };
 		}
 	}
