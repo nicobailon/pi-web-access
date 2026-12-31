@@ -2598,34 +2598,33 @@ export default function (pi: ExtensionAPI) {
 				return;
 			}
 
+			// The end of an id is random; its start is the time, which results saved together share.
+			const shortId = (id: string) => id.slice(-6);
 			const options = results.map((r) => {
 				const age = Math.floor((Date.now() - r.timestamp) / 60000);
 				const ageStr = age < 60 ? `${age}m ago` : `${Math.floor(age / 60)}h ago`;
 				if (r.type === "search" && r.queries) {
 					const query = r.queries[0]?.query || "unknown";
-					return `[${r.id.slice(0, 6)}] "${query}" (${r.queries.length} queries) - ${ageStr}`;
+					return `[${shortId(r.id)}] "${query}" (${r.queries.length} queries) - ${ageStr}`;
 				}
 				if (r.type === "fetch" && (r.urls || r.urlMetadata)) {
-					return `[${r.id.slice(0, 6)}] ${(r.urls ?? r.urlMetadata ?? []).length} URLs fetched - ${ageStr}`;
+					return `[${shortId(r.id)}] ${(r.urls ?? r.urlMetadata ?? []).length} URLs fetched - ${ageStr}`;
 				}
-				return `[${r.id.slice(0, 6)}] ${r.type} - ${ageStr}`;
+				return `[${shortId(r.id)}] ${r.type} - ${ageStr}`;
 			});
 
 			const choice = await ctx.ui.select("Stored Search Results", options);
 			if (!choice) return;
 
-			const match = choice.match(/^\[([a-z0-9]+)\]/);
-			if (!match) return;
-
-			const selected = results.find((r) => r.id.startsWith(match[1]));
+			const selected = results[options.indexOf(choice)];
 			if (!selected) return;
 
-			const action = await ctx.ui.select(`Result ${selected.id.slice(0, 6)}`, ["View details", "Delete"]);
+			const action = await ctx.ui.select(`Result ${shortId(selected.id)}`, ["View details", "Delete"]);
 
 			if (action === "Delete") {
 				deleteHeldResult(selected.id);
 				ownedResults.delete(selected.id);
-				ctx.ui.notify(`Deleted ${selected.id.slice(0, 6)}`, "info");
+				ctx.ui.notify(`Deleted ${shortId(selected.id)}`, "info");
 			} else if (action === "View details") {
 				let info = `ID: ${selected.id}\nType: ${selected.type}\nAge: ${Math.floor((Date.now() - selected.timestamp) / 60000)}m\n\n`;
 				if (selected.type === "search" && selected.queries) {
