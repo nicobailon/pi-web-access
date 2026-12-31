@@ -925,7 +925,7 @@ export async function extractContent(
 	const timeoutAndLookup = { timeoutMs: options?.timeoutMs, ...(options?.lookup ? { lookup: options.lookup } : {}) };
 	const withSsrf = () => ({ ...timeoutAndLookup, ssrf: loadSsrfConfig() });
 	// Failures are reported in this order, whatever order routing tries the readers in.
-	const fallbackReaders: Record<string, FallbackReader> = {
+	const fallbackReaders: Record<Exclude<FetchProvider, "http" | "gemini">, FallbackReader> = {
 		firecrawl: { label: "Firecrawl", available: isFirecrawlAvailable, read: () => extractWithFirecrawl(url, signal, withSsrf()) },
 		crawl4ai: { label: "Crawl4AI", available: isCrawl4aiAvailable, read: () => extractWithCrawl4ai(url, signal, withSsrf()) },
 		jina: { label: "Jina Reader", read: () => extractWithJinaReader(url, fetchTimeoutMs, signal, options?.lookup) },
@@ -989,10 +989,12 @@ export async function extractContent(
 			continue;
 		}
 
-		const reader = fallbackReaders[provider]!;
+		const reader = fallbackReaders[provider as keyof typeof fallbackReaders];
 		try {
-			const result = await (reader.available?.() ?? true) ? await reader.read() : null;
-			if (result) return withDeclaredLinks(result);
+			if (await (reader.available?.() ?? true)) {
+				const result = await reader.read();
+				if (result) return withDeclaredLinks(result);
+			}
 		} catch (err) {
 			// Crawl4AI's own errors can mention "abort" without a cancelled call.
 			if (provider === "crawl4ai" ? signal?.aborted || isAbortException(err) : isAbortError(err)) return abortedResult(url);
