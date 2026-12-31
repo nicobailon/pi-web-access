@@ -329,6 +329,7 @@ export function startCuratorServer(
 		if (sseResponse === res) sseResponse = null;
 	}
 
+	/** Keep a result so a page that reloads or reconnects gets it again. */
 	function retainStreamedEvent(event: CuratorStoredEvent): void {
 		streamedEventsByResultIndex.set(event.data.queryIndex, event);
 	}
@@ -496,6 +497,9 @@ export function startCuratorServer(
 						query: trimmedQuery,
 					}));
 					callbacks.onAddSearchResults(entries);
+					for (const entry of entries) {
+						retainStreamedEvent(entry.error ? { event: "search-error", data: { ...entry, error: entry.error } } : { event: "result", data: entry });
+					}
 					sendJson(res, 200, { ok: true, ...entries[0], entries });
 				} catch (err) {
 					const message = err instanceof Error ? err.message : "Search failed";
@@ -508,6 +512,7 @@ export function startCuratorServer(
 						provider: typeof provider === "string" && provider.length > 0 ? provider : defaultProvider,
 					};
 					callbacks.onAddSearchResults([entry]);
+					retainStreamedEvent({ event: "search-error", data: { ...entry, error: message } });
 					sendJson(res, 200, { ok: true, ...entry, entries: [entry] });
 				}
 				return;
@@ -750,6 +755,8 @@ export function startCuratorServer(
 					sendSSE("done", {});
 					state = "RESULT_SELECTION";
 					stateChangedAt = Date.now();
+					// Time spent waiting for the searches does not count as leaving the results unanswered.
+					clientIdleMs = null;
 				},
 				getConnectionState: () => ({
 					browserConnected,

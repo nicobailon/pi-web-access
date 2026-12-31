@@ -316,6 +316,54 @@ test("curator state replay keeps current results and compacts superseded history
 	}
 });
 
+test("time spent waiting for searches does not use up the review countdown", async () => {
+	const { startCuratorServer } = await loadServer();
+	let cancelReason = null;
+	const handle = await startCuratorServer(baseOptions(20), baseCallbacks((reason) => { cancelReason = reason; }));
+
+	try {
+		await fetch(new URL("/heartbeat", handle.url), {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ token: "test-token", idleMs: 21000, timeoutSec: 20 }),
+		});
+		handle.pushResult(0, { answer: "answer", results: [], provider: "exa" });
+		handle.searchesDone();
+		// Idle sessions are checked every second.
+		await new Promise((resolve) => setTimeout(resolve, 1500));
+		assert.equal(cancelReason, null);
+	} finally {
+		handle.close();
+	}
+});
+
+test("a reloaded curator page gets the searches the user added", async () => {
+	const { startCuratorServer } = await loadServer();
+	const callbacks = baseCallbacks(() => {});
+	callbacks.onAddSearch = async (query) => {
+		if (query === "broken") throw new Error("search failed");
+		return [{ answer: "added answer", results: [], provider: "exa" }];
+	};
+	const handle = await startCuratorServer(baseOptions(20), callbacks);
+
+	try {
+		for (const query of ["added", "broken"]) {
+			await fetch(new URL("/search", handle.url), {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ token: "test-token", query }),
+			});
+		}
+		const { events } = await (await fetch(new URL("/state?session=test-token", handle.url))).json();
+		assert.deepEqual(events.map(({ event, data }) => [event, data.query, data.answer, data.error]), [
+			["result", "added", "added answer", undefined],
+			["search-error", "broken", "", "search failed"],
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
 test("curator state replay keeps all-provider entries that share one slot", async () => {
 	const { startCuratorServer } = await loadServer();
 	const handle = await startCuratorServer(baseOptions(20), baseCallbacks(() => {}));

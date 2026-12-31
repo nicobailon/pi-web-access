@@ -2302,6 +2302,12 @@ const SCRIPT = `(function() {
 
     var queryIndex = typeof data.queryIndex === "number" ? data.queryIndex : null;
     if (queryIndex !== null) {
+      // A replayed event can show this result before the reply to the page's own search does.
+      var replayed = resultCardsEl.querySelector('.result-card[data-qi="' + queryIndex + '"]');
+      if (replayed && replayed !== card) {
+        replayed.remove();
+        completedCount--;
+      }
       card.dataset.qi = String(queryIndex);
     }
 
@@ -2803,14 +2809,26 @@ const SCRIPT = `(function() {
     }
   }
 
+  function slotForEvent(data, queryText) {
+    if (typeof data.slotIndex === "number") return data.slotIndex;
+    var known = queryIndexToSlot.get(data.queryIndex);
+    if (typeof known === "number") return known;
+    // Only searches the user added come without a slot. After a reload the page has to list them again.
+    var slot = allQueries.find(function(item) { return item.query === queryText; });
+    if (!slot) {
+      slot = { slotId: nextSlotId++, query: queryText };
+      allQueries.push(slot);
+    }
+    return slot.slotId;
+  }
+
   function applyResultEvent(data) {
     if (!data) return;
     lastLiveEventAt = Date.now();
     clearLiveUpdateWarning();
 
     var queryText = data.query || queries[data.queryIndex] || "";
-    var slotId = typeof data.slotIndex === "number" ? data.slotIndex : queryIndexToSlot.get(data.queryIndex);
-    if (typeof slotId !== "number") slotId = data.queryIndex;
+    var slotId = slotForEvent(data, queryText);
     var card = resultCardsEl.querySelector('.result-card[data-qi="' + data.queryIndex + '"]');
     if (!card) {
       card = createSearchingCard(queryText, data.provider);
@@ -2828,8 +2846,7 @@ const SCRIPT = `(function() {
     clearLiveUpdateWarning();
 
     var queryText = data.query || queries[data.queryIndex] || "";
-    var slotId = typeof data.slotIndex === "number" ? data.slotIndex : queryIndexToSlot.get(data.queryIndex);
-    if (typeof slotId !== "number") slotId = data.queryIndex;
+    var slotId = slotForEvent(data, queryText);
     var card = resultCardsEl.querySelector('.result-card[data-qi="' + data.queryIndex + '"]');
     if (!card) {
       card = createSearchingCard(queryText, data.provider);
@@ -3583,7 +3600,7 @@ const SCRIPT = `(function() {
   setInterval(function() {
     if (submitted) return;
     postJson("/heartbeat", {
-      idleMs: Math.max(0, Date.now() - lastInteraction),
+      idleMs: searchesDone ? Math.max(0, Date.now() - lastInteraction) : 0,
       timeoutSec: timeoutSec,
     }).catch(function() {
       // Heartbeat is best-effort.
