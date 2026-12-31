@@ -341,6 +341,25 @@ Search only; page fetches through SpecStream have no recipe.
 }
 ```
 
+### piloterr
+
+Google results, about 10 per request. For Bing, Brave, DuckDuckGo or Yahoo results, replace `google` in the `url` with `bing`, `brave`, `duckduckgo` or `yahoo`; the other fields stay the same.
+
+```json
+{
+  "customSearchProviders": {
+    "piloterr": {
+      "url": "https://api.piloterr.com/v2/google/search",
+      "apiKey": "$PILOTERR_API_KEY",
+      "apiKeyHeader": "x-api-key",
+      "query": { "query": "{query}" },
+      "results": "organic_results",
+      "fields": { "title": "title", "url": "link", "snippet": "snippet" }
+    }
+  }
+}
+```
+
 ### brightdata
 
 No recipe. Bright Data's search takes a Google results URL with the query encoded inside it, plus a zone name, and a custom provider only fills in plain text. Bright Data Web Unlocker page fetches still work as before.
@@ -434,3 +453,26 @@ A read fails, and the next reader in `fetchRouting.providers` is tried, when the
 ```
 
 Gainflow answers 200 for a page that does not exist and returns the site's own error page as Markdown, so routing does not move on to the next provider.
+
+### CaptureKit fetch
+
+`use_defuddle` keeps the main content of the page; remove it to get the whole page.
+
+```json
+{
+  "customFetchProviders": {
+    "capturekit": {
+      "url": "https://api.capturekit.dev/v1/content",
+      "apiKey": "$CAPTUREKIT_API_KEY",
+      "apiKeyHeader": "x-api-key",
+      "query": { "url": "{url}", "include_markdown": "true", "use_defuddle": "true" },
+      "content": "data.markdown",
+      "title": "data.metadata.title"
+    }
+  },
+  "fetchRouting": {
+    "providers": ["http", "capturekit"],
+    "allowRemoteHostedProviders": true
+  }
+}
+```
