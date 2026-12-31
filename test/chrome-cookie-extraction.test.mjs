@@ -26,7 +26,9 @@ function createFixture(home, profile, rows = [], options = {}) {
 			? browser === "Edge"
 				? join(home, "AppData", "Local", "Microsoft", "Edge", "User Data")
 				: join(home, "AppData", "Local", "Google", "Chrome", "User Data")
-		: browser === "Chromium" ? join(home, ".config", "chromium") : join(home, ".config", "google-chrome");
+		: browser === "Chromium"
+			? join(home, ".config", "chromium")
+			: browser === "Helium" ? join(home, ".config", "net.imput.helium") : join(home, ".config", "google-chrome");
 	const dbPath = networkCookies ? join(base, profile, "Network", "Cookies") : join(base, profile, "Cookies");
 	mkdirSync(dirname(dbPath), { recursive: true });
 	execFileSync(python, ["-c", `
@@ -176,6 +178,7 @@ test("auto-discovery finds a non-default Chromium profile", (t) => {
 for (const scenario of [
 	{ browser: "Chrome", id: "chrome", folder: "Chrome Keys", entry: "Chrome Safe Storage" },
 	{ browser: "Chromium", id: "chromium", folder: "Chromium Keys", entry: "Chromium Safe Storage" },
+	{ browser: "Helium", id: "helium", folder: "Chromium Keys", entry: "Chromium Safe Storage" },
 ]) {
 	test(`KDE ${scenario.browser} decrypts v11 cookies with the KWallet safe-storage password`, (t) => {
 		skipWithoutPython(t);
@@ -664,6 +667,72 @@ test("unavailable SQLite backends produce actionable sanitized diagnostics", (t)
 	assert.equal(result.details.attempts.some((attempt) => attempt.browser === "Chrome" && attempt.profile === "Profile 2" && attempt.status === "sqlite-unavailable"), true);
 	assert.equal(result.details.attempts.some((attempt) => attempt.browser === "Chrome" && attempt.profile === "Profile 2" && attempt.status === "missing-required-cookies"), false);
 	assert.doesNotMatch(result.diagnostic, /one|peanuts|stderr|password/i);
+	rmSync(home, { recursive: true, force: true });
+	rmSync(bin, { recursive: true, force: true });
+});
+
+test("Linux profile with store and basic cookies decrypts with both keys", (t) => {
+	skipWithoutPython(t);
+	const home = mkdtempSync(join(tmpdir(), "pi-cookie-mixed-keys-"));
+	const bin = mkdtempSync(join(tmpdir(), "pi-cookie-mixed-keys-bin-"));
+	const host = ".google.com";
+	const storePassword = "synthetic-kwallet-password";
+	createFixture(home, "Default", [
+		["__Secure-1PSID", "", host, `hex:${encryptLinuxCookie("one", storePassword, "v11", host)}`, 1],
+		["__Secure-1PSIDTS", "", host, `hex:${encryptLinuxCookie("two", "peanuts", "v10", host)}`, 2],
+	], { browser: "Helium", targetPlatform: "linux" });
+	const env = makeEnvironment(home, bin, {
+		XDG_CURRENT_DESKTOP: "KDE",
+		KWALLET_PASSWORD: storePassword,
+		...writeFailPasswordCommand(bin, join(home, "secret-count"), "linux"),
+		...writeKWalletCommand(bin, join(home, "kwallet-count")),
+	});
+	const options = "{ browser: 'helium', profile: 'Default', requiredCookies: ['__Secure-1PSID', '__Secure-1PSIDTS'] }";
+	const result = runCookies(home, env, options, "linux");
+	assert.deepEqual(result.result.cookies, { "__Secure-1PSID": "one", "__Secure-1PSIDTS": "two" });
+	rmSync(home, { recursive: true, force: true });
+	rmSync(bin, { recursive: true, force: true });
+});
+
+test("GNOME Helium reads its key from Chromium's Secret Service entry", (t) => {
+	skipWithoutPython(t);
+	const home = mkdtempSync(join(tmpdir(), "pi-cookie-helium-gnome-"));
+	const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
+	const password = "synthetic-secret-service-password";
+	createFixture(home, "Default", googleLinuxRows(password), { browser: "Helium", targetPlatform: "linux" });
+	const secretArgs = join(home, "secret-args");
+	const env = makeEnvironment(home, bin, {
+		XDG_CURRENT_DESKTOP: "GNOME",
+		STUB_PASSWORD: password,
+		...writePasswordCommand(bin, join(home, "secret-count"), "linux", secretArgs),
+	});
+	const options = "{ browser: 'helium', profile: 'Default', requiredCookies: ['__Secure-1PSID', '__Secure-1PSIDTS'] }";
+	const result = runCookies(home, env, options, "linux");
+	assert.deepEqual(result.result.cookies, { "__Secure-1PSIDTS": "two", "__Secure-1PSID": "one" });
+	assert.deepEqual(readFileSync(secretArgs, "utf8").trim().split("\n"), ["lookup", "application", "chromium"]);
+	rmSync(home, { recursive: true, force: true });
+	rmSync(bin, { recursive: true, force: true });
+});
+
+test("a cookie the fallback key turns into garbage is left out", (t) => {
+	skipWithoutPython(t);
+	const home = mkdtempSync(join(tmpdir(), "pi-cookie-wrong-key-"));
+	const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
+	const host = ".google.com";
+	// An empty value decrypts to "" with the right key, so the shared fallback key is
+	// tried next; for this password it yields valid padding and a short UTF-8 string.
+	const password = "store-77";
+	createFixture(home, "Default", [
+		...googleLinuxRows(password),
+		["NID", "", host, `hex:${encryptLinuxCookie("", password, "v11", host)}`, 3],
+	], { targetPlatform: "linux" });
+	const env = makeEnvironment(home, bin, {
+		XDG_CURRENT_DESKTOP: "GNOME",
+		STUB_PASSWORD: password,
+		...writePasswordCommand(bin, join(home, "secret-count"), "linux"),
+	});
+	const result = runCookieScript(env, "const r = await m.getBrowserCookiesForHosts({ hosts: ['google.com'], browser: 'chrome', profile: 'Default' }); console.log(JSON.stringify(r));", "linux");
+	assert.deepEqual(result.cookies, { "__Secure-1PSID": "one", "__Secure-1PSIDTS": "two" });
 	rmSync(home, { recursive: true, force: true });
 	rmSync(bin, { recursive: true, force: true });
 });
