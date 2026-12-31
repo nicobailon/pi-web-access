@@ -59,3 +59,21 @@ test("web_search requires queries, still takes a query string, and names the sha
 	});
 	assert.equal((await call({ queries: ["  "] })).text.startsWith("Error: No usable query (received parameters: queries)."), true);
 });
+
+test("a call Pi refuses before it runs shows its error, not a search or content status line", async () => {
+	const tools = [];
+	initializeExtension({ registerTool(t) { tools.push(t); }, registerCommand() {}, registerShortcut() {}, on() {} });
+	const theme = { fg: (color, text) => `<${color}>${text}`, bold: (text) => text, bg: (_color, text) => text };
+	for (const [name, args, expected] of [
+		["web_search", {}, "<error>Error: No query provided (received parameters: none)."],
+		["web_search", { queries: ["q"], numResults: 50 }, '<error>Validation failed for tool "web_search":'],
+		["get_search_content", {}, '<error>Validation failed for tool "get_search_content":'],
+	]) {
+		const { result, isError } = await runToolCall({ type: "toolCall", id: "c", name, arguments: args }, { context: { messages: [], tools }, tools });
+		assert.equal(isError, true);
+		const tool = tools.find((t) => t.name === name);
+		const rendered = tool.renderResult(result, { expanded: false, isPartial: false }, theme, { args, isError }).render(200).join("\n");
+		assert.equal(rendered.startsWith(expected), true, rendered);
+		assert.equal(/undefined|<success>/.test(rendered), false, rendered);
+	}
+});

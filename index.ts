@@ -1868,6 +1868,12 @@ export default function (pi: ExtensionAPI) {
 				return new Text(theme.fg("accent", `[${bar}] ${details?.phase || "searching"}`), 0, 0);
 			}
 
+			// Pi builds the result itself, with empty details, when it refuses the call (a schema error, or
+			// prepareArguments throwing for a missing query) or execute throws.
+			if (Object.keys(details ?? {}).length === 0) {
+				return new Text(theme.fg("error", result.content.find((c) => c.type === "text")?.text ?? ""), 0, 0);
+			}
+
 			if (details?.error) {
 				// Expandable Ctrl+O diagnostics: which queries completed, per-query errors,
 				// browser connection state, cancel reason. See render-search-error.ts.
@@ -2296,6 +2302,11 @@ export default function (pi: ExtensionAPI) {
 				matchCount?: number;
 				returnedMatches?: number;
 			};
+
+			// Pi builds the result itself, with empty details, when it refuses the call (a schema error) or execute throws.
+			if (Object.keys(details ?? {}).length === 0) {
+				return new Text(theme.fg("error", result.content.find((c) => c.type === "text")?.text ?? ""), 0, 0);
+			}
 
 			if (details?.error) {
 				const extras: string[] = [];
