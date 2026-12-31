@@ -36,20 +36,18 @@ function extractPages(pages) {
 
 const SENTENCE = "A paragraph of article text, with enough words and commas to be kept by the reader. ";
 
-test("a page nested more than 512 levels deep returns its plain text instead of blocking", () => {
-	const head = `<!doctype html><html><head><title>Deep &amp; narrow</title><script>const template = "<div><div>";</script></head>`;
-	const { chain, rows, selfClosing } = extractPages({
-		chain: `${head}<body>${"<div>".repeat(600)}<p>Kept text &amp; more.</p>${"</div>".repeat(600)}</body></html>`,
+test("a page nested more than 512 levels deep fails at once instead of blocking", () => {
+	const pages = extractPages({
+		chain: `<body>${"<div>".repeat(600)}<p>Text.</p>${"</div>".repeat(600)}</body>`,
 		// Unclosed tags in a loop nest every row inside the one before it.
-		rows: `${head}<body>${Array.from({ length: 20_000 }, (_, i) => `<div class="row">Row ${i}`).join("\n")}</body></html>`,
+		rows: `<body>${'<div class="row">Row'.repeat(20_000)}</body>`,
 		// In HTML a slash does not close a div, so this nests too.
-		selfClosing: `${head}<body>${Array.from({ length: 2_000 }, (_, i) => `<div class="r"/>Row ${i}`).join("\n")}</body></html>`,
+		selfClosing: `<body>${'<div class="r"/>Row'.repeat(2_000)}</body>`,
+		// Items without end tags nest as well, and cost far more below a chain of divs.
+		mixed: `<body>${"<div>".repeat(500)}${"<li><p>Item".repeat(2_700)}</body>`,
 	});
-	const error = "Page nests its elements more than 512 levels deep, so it was not read as an article; only its plain text was kept";
-	assert.deepEqual({ ...chain, error: chain.error.split("\n")[0] }, { title: "Deep & narrow", content: "Kept text & more.", error });
-	for (const [page, last] of [[rows, 19_999], [selfClosing, 1_999]]) {
-		assert.equal(page.error.split("\n")[0], error);
-		assert.match(page.content, new RegExp(`^Row 0 Row 1 Row 2 [\\s\\S]* Row ${last}$`));
+	for (const [name, page] of Object.entries(pages)) {
+		assert.match(page.error, /^Page nests its HTML elements more than 512 levels deep/, name);
 	}
 });
 
@@ -62,9 +60,9 @@ test("a page as deep as real pages still extracts as an article", () => {
 });
 
 test("a long list that leaves out its optional end tags still extracts as an article", () => {
-	// Each item nests in the one before it in linkedom: 1,500 items are about 3,000 levels deep.
-	const items = Array.from({ length: 1_500 }, (_, i) => `<li><p>Item ${i}. ${SENTENCE}`).join("\n");
+	// Each item nests in the one before it in linkedom: 200 items are about 400 levels deep.
+	const items = Array.from({ length: 200 }, (_, i) => `<li><p>Item ${i}. ${SENTENCE}`).join("\n");
 	const { page } = extractPages({ page: `<!doctype html><html><head><title>List</title></head><body><ul>${items}</ul></body></html>` });
 	assert.equal(page.error, null);
-	assert.match(page.content, /Item 0\.[\s\S]*Item 1499\./);
+	assert.match(page.content, /Item 0\.[\s\S]*Item 199\./);
 });

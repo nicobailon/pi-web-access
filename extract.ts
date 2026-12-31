@@ -87,43 +87,29 @@ const REMOTE_HOSTED_FETCH_PROVIDERS = new Set<string>(["jina", "tinyfish", "quer
 
 const HEAD_ELEMENTS = new Set(["base", "link", "meta", "noscript", "script", "style", "template", "title"]);
 
-// Chrome's HTML parser stops nesting elements at this depth, and real pages stay far below it: the
-// deepest of 65 measured pages counted 60. Readability and Defuddle slow down much faster than the depth
-// grows, and so does linkedom's parser past about 20,000 levels, so a deeper page is never parsed.
+// Chrome's HTML parser stops nesting elements at this depth, and the deepest real page measured had 75
+// levels. Readability and Defuddle slow down much faster than the depth grows, and so does linkedom's
+// parser past about 20,000 levels, so a deeper page is never parsed.
 const MAX_ELEMENT_DEPTH = 512;
-// htmlparser2 closes these elements only when the next one opens directly inside them, so lists and
-// tables that leave out optional end tags (`<li><p>`, `<tr><td><p>`) nest two or three levels per item.
-// Such pages extract in a few seconds up to about 6,000 levels and end in a stack overflow from about
-// 6,500, so these elements count only towards MAX_TOTAL_DEPTH.
-const IMPLICITLY_CLOSED_ELEMENTS = new Set(["button", "datalist", "dd", "dt", "li", "optgroup", "option", "p", "rp", "rt", "select", "tbody", "td", "th", "thead", "tr"]);
-const MAX_TOTAL_DEPTH = 6000;
-// Comments, script and style elements with their content, the title element, and tags. Quoted
-// attribute values may hold < and >; no other part matches across a <, which keeps it linear.
-const MARKUP = /<!--[\s\S]*?(?:-->|$)|<(script|style|title)\b[^<>]*>[\s\S]*?(?:<\/\1\s*>|$)|<\/?[a-zA-Z!?](?:"[^"]*"|'[^']*'|[^<>"'])*>/gi;
 
-/** Whether linkedom would nest the page's elements too deep. It runs the parser linkedom uses, with the
- * same options, and stops it as soon as a limit is passed, before its open-element stack grows large. */
+/** Whether linkedom would nest the page's elements deeper than MAX_ELEMENT_DEPTH. It runs the parser
+ * linkedom uses, with the same options, and stops it as soon as the limit is passed. */
 async function nestsTooDeep(html: string): Promise<boolean> {
 	const { Parser } = await import("htmlparser2");
 	let depth = 0;
-	let counted = 0;
 	let tooDeep = false;
 	const parser = new Parser({
-		onopentag(name) {
-			depth++;
-			if (!IMPLICITLY_CLOSED_ELEMENTS.has(name)) counted++;
-			if (counted > MAX_ELEMENT_DEPTH || depth > MAX_TOTAL_DEPTH) {
+		onopentag() {
+			if (++depth > MAX_ELEMENT_DEPTH) {
 				tooDeep = true;
 				parser.pause();
 			}
 		},
-		onclosetag(name) {
+		onclosetag() {
 			depth--;
-			if (!IMPLICITLY_CLOSED_ELEMENTS.has(name)) counted--;
 		},
 	}, { lowerCaseAttributeNames: false, decodeEntities: true, xmlMode: false });
 	parser.write(html);
-	if (!tooDeep) parser.end();
 	return tooDeep;
 }
 
@@ -1737,14 +1723,7 @@ async function extractViaHttp(
 
 		if (await nestsTooDeep(text)) {
 			activityMonitor.logComplete(activityId, response.status);
-			// Without its tags the page is flat, and parsing it still decodes the entities and finds the title.
-			const flat = await parsePage(text.replace(MARKUP, (token, rawName) => rawName?.toLowerCase() === "title" ? token : " "));
-			return {
-				url,
-				title: flat.title?.trim() ?? "",
-				content: (flat.body?.textContent ?? "").replace(/\s+/g, " ").trim(),
-				error: `Page nests its elements more than ${MAX_ELEMENT_DEPTH} levels deep, so it was not read as an article; only its plain text was kept`,
-			};
+			return { url, title: "", content: "", error: `Page nests its HTML elements more than ${MAX_ELEMENT_DEPTH} levels deep, which is too slow to read` };
 		}
 
 		const document = await parsePage(text);
